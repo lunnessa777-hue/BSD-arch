@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """BSD Analytics: private Historical Match Finder web application."""
 from __future__ import annotations
-import gzip, json, os, re
+import gzip, json, os, re, unicodedata
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import lru_cache
 from pathlib import Path
@@ -56,7 +56,9 @@ def get_value(obj: dict, *keys: str):
     return None
 
 def norm_name(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", value.casefold().strip())
+    value = unicodedata.normalize("NFKD", value.casefold().strip())
+    value = "".join(ch for ch in value if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]+", "", value)
 
 def event_sides(event: dict) -> tuple[str, str]:
     home, away = get_value(event, "home_team", "home", "home_name"), get_value(event, "away_team", "away", "away_name")
@@ -101,7 +103,7 @@ def read_gzip_json(path: Path):
 def historical_index() -> tuple[dict, dict]:
     index, stats, seen_ids = {}, {"event_files": 0, "events_seen": 0, "odds_files": 0, "indexed": 0, "missing_closing": 0}, set()
     if not DATA_ROOT.exists(): return index, stats
-    for event_file in sorted(DATA_ROOT.glob("*/*/events.json.gz")):
+    for event_file in sorted(DATA_ROOT.rglob("events.json.gz")):
         events = read_gzip_json(event_file)
         if not isinstance(events, list): continue
         stats["event_files"] += 1
