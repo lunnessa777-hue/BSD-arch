@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""BSD Analytics: private Historical Match Finder web application."""
+from __future__ import annotations
+import gzip, json, os, re
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+import requests
+from flask import Flask, jsonify, render_template, request
+
+BASE_URL = "https://sports.bzzoiro.com/api/v2/"
+DATA_ROOT = Path(os.environ.get("BSD_ARCHIVE_DIR", "data/football"))
+TOKEN = os.environ.get("BSD_API_KEY", "").strip()
+PAGE_SIZE = 200
+app = Flask(__name__)
+
+class BSDAPIError(RuntimeError):
+    pass
+
+def api_get(path: str, params: dict[str, Any] | None = None) -> Any:
+    if not TOKEN:
+        raise BSDAPIError("BSD_API_KEY sunucu ortamında tanımlı değil.")
+    try:
+        response = requests.get(BASE_URL + path.lstrip("/"), headers={"Authorization": f"Token {TOKEN}", "Accept": "application/json"}, params=params or {}, timeout=25)
+    except requests.RequestException as exc:
+        raise BSDAPIError(f"BSD API bağlantı hatası: {exc}") from exc
+    if response.status_code >= 400:
+        try: detail = response.json()
+        except ValueError: detail = response.text[:300]
+        raise BSDAPIError(f"BSD API HTTP {response.status_code}: {detail}")
+    try: return response.json()
+    except ValueError as exc: raise BSDAPIError("BSD API geçerli JSON döndürmedi.") from exc
+
+def rows_from(payload: Any) -> list[dict]:
+    if isinstance(payload, list): return [x for x in payload if isinstance(x, dict)]
+    if isinstance(payload, dict):
+        for key in ("results", "data", "events", "odds"):
+            value = payload.get(key)
+            if isinstance(value, list): return [x for x in value if isinstance(x, dict)]
+    return []
+
+def paginated(path: str, params: dict[str, Any]) -> list[dict]:
+    all_rows, offset = [], 0
+    while True:
+        batch = rows_from(api_get(path, {**params, "limit": PAGE_SIZE, "offset": offset}))
+        all_rows.extend(batch)
+        if len(batch) < PAGE_SIZE: break
+        offset += len(batch)
+    return all_rows
+
+def get_value(obj: dict, *keys: str):
+    for key in keys:
+        value = obj.get(key)
+        if value is not None: return value
+    return None
+
+def norm_name(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", value.casefold().strip())
+
+def event_sides(event: dict) -> tuple[str, str]:
+    home, away = get_value(event, "home_team", "home", "home_name"), get_value(event, "away_team", "away", "away_name")
+    if isinstance(home, dict): home = get_value(home, "name", "short_name")
+    if isinstance(away, dict): away = get_value(away, "name", "short_name")
+    return str(home or ""), str(away or "")
+
+def find_fixtures(home_name: str, away_name: str) -> list[dict]:
+    home_rows = paginated("events/", {"team_name": home_name, "status": "upcoming"})
+    away_rows = paginated("events/", {"team_name": away_name, "status": "upcoming"})
+    away_ids = {str(get_value(e, "id", "event_id")) for e in away_rows}
+    wanted_home, wanted_away, matches, seen = norm_name(home_name), norm_name(away_name), [], set()
+    for event in home_rows:
+        event_id = get_value(event, "id", "event_id")
+        if event_id is None or str(event_id) not in away_ids or str(event_id) in seen: continue
+        home, away = event_sides(event)
+        if norm_name(home) != wanted_home or norm_name(away) != wanted_away: continue
+        seen.add(str(event_id))
+        matches.append({"id": event_id, "home_team": home, "away_team": away, "date": get_value(event, "event_date", "date", "kickoff_at"), "league": get_value(event, "league_name", "league"), "status": get_value(event, "status")})
+    return sorted(matches, key=lambda x: str(x.get("date") or ""))
+
+def get_consensus_1x2(event_id: int | str) -> dict:
+    rows = paginated("odds/", {"event_id": event_id, "market": "1x2", "bookmaker_slug": "consensus", "is_live": "false"})
+    prices = {}
+    for row in rows:
+        outcome, value = str(row.get("outcome", "")).upper(), row.get("decimal_odds")
+        if outcome in ("HOME", "DRAW", "AWAY") and value is not None: prices[outcome] = float(value)
+    return {"home": prices.get("HOME"), "draw": prices.get("DRAW"), "away": prices.get("AWAY")}
+
+def price_key(value: Any) -> str | None:
+    if value is None: return None
+    try: number = Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError): return None
+    return format(number, ".2f") if number > 1 else None
+
+def read_gzip_json(path: Path):
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as handle: return json.load(handle)
+    except (OSError, EOFError, json.JSONDecodeError): return None
+
+@lru_cache(maxsize=1)
+def historical_index() -> tuple[dict, dict]:
+    index, stats, seen_ids = {}, {"event_files": 0, "events_seen": 0, "odds_files": 0, "indexed": 0, "missing_closing": 0}, set()
+    if not DATA_ROOT.exists(): return index, stats
+    for event_file in sorted(DATA_ROOT.glob("*/*/events.json.gz")):
+        events = read_gzip_json(event_file)
+        if not isinstance(events, list): continue
+        stats["event_files"] += 1
+        odds_dir = event_file.parent / "odds"
+        for event in events:
+            if not isinstance(event, dict): continue
+            event_id = get_value(event, "id", "event_id")
+            if event_id is None or str(event_id) in seen_ids: continue
+            seen_ids.add(str(event_id)); stats["events_seen"] += 1
+            rows = read_gzip_json(odds_dir / f"{event_id}.json.gz")
+            if not isinstance(rows, list): continue
+            stats["odds_files"] += 1
+            prices = {}
+            for row in rows:
+                if not isinstance(row, dict) or row.get("market") != "1x2": continue
+                if row.get("bookmaker_slug") not in (None, "consensus"): continue
+                outcome = str(row.get("outcome", "")).upper()
+                if outcome not in ("HOME", "DRAW", "AWAY"): continue
+                key = price_key(row.get("closing_decimal_odds"))
+                if key is None:
+                    stats["missing_closing"] += 1
+                    continue
+                prices[outcome] = key
+            if all(k in prices for k in ("HOME", "DRAW", "AWAY")):
+                combo = (prices["HOME"], prices["DRAW"], prices["AWAY"])
+                home, away = event_sides(event)
+                index.setdefault(combo, []).append({"event_id": event_id, "date": get_value(event, "event_date", "date", "kickoff_at"), "league": get_value(event, "league_name", "league"), "home_team": home, "away_team": away, "home_score": get_value(event, "home_score"), "away_score": get_value(event, "away_score"), "status": get_value(event, "status"), "odds": {"home": float(combo[0]), "draw": float(combo[1]), "away": float(combo[2])}})
+                stats["indexed"] += 1
+    for matches in index.values(): matches.sort(key=lambda x: str(x.get("date") or ""), reverse=True)
+    return index, stats
+
+@app.get("/")
+def home(): return render_template("index.html")
+
+@app.get("/api/fixtures")
+def fixtures():
+    home_name, away_name = request.args.get("home", "").strip(), request.args.get("away", "").strip()
+    if len(home_name) < 2 or len(away_name) < 2: return jsonify({"error": "Ev sahibi ve deplasman takım adlarını girin."}), 400
+    try: return jsonify({"fixtures": find_fixtures(home_name, away_name)})
+    except BSDAPIError as exc: return jsonify({"error": str(exc)}), 502
+
+@app.get("/api/fixture/<int:event_id>/odds")
+def fixture_odds(event_id: int):
+    try: return jsonify({"event_id": event_id, "odds": get_consensus_1x2(event_id)})
+    except BSDAPIError as exc: return jsonify({"error": str(exc)}), 502
+
+@app.get("/api/historical-matches")
+def historical_matches():
+    values = [price_key(request.args.get(k)) for k in ("home", "draw", "away")]
+    if any(v is None for v in values): return jsonify({"error": "Üç geçerli 1X2 oranı gerekli."}), 400
+    index, stats = historical_index()
+    matches = index.get(tuple(values), [])
+    return jsonify({"matches": matches, "count": len(matches), "odds": {"home": float(values[0]), "draw": float(values[1]), "away": float(values[2])}, "index_stats": stats, "matching": "exact", "historical_price_basis": "closing consensus 1X2"})
+
+@app.post("/api/rebuild-index")
+def rebuild_index():
+    historical_index.cache_clear()
+    _, stats = historical_index()
+    return jsonify({"status": "rebuilt", "index_stats": stats})
+
+@app.get("/api/health")
+def health():
+    return jsonify({"status": "ok", "archive_dir_exists": DATA_ROOT.exists(), "api_key_configured": bool(TOKEN)})
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "8000")), debug=False)
