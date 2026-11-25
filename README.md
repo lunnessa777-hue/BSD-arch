@@ -1,36 +1,50 @@
 # BSD-arch
 
-Private archive of BSD Football API v2 event and odds responses for internal research and backtesting.
+Private BSD Football API v2 archive and BSD Analytics Historical Match Finder prototype.
 
-## Setup
+## Archive automation
 
-1. In **Settings → Secrets and variables → Actions**, create a repository secret named `BSD_API_KEY`.
-2. Never put the API key in source files, workflow inputs, commits, or chat.
-3. Open **Actions → BSD football archive → Run workflow**.
-4. Supply UTC start/end dates in `YYYY-MM-DD` format. The end date is inclusive.
-5. The initial safety cap is **10 events per run**. Raise it deliberately after reviewing the first test run and your BSD quota.
+The GitHub Actions workflow runs daily at **02:15 UTC**, collecting the previous UTC calendar day. Manual runs are also available under **Actions → BSD football archive → Run workflow**.
 
-The workflow is manual only; no schedule is enabled.
+Manual inputs:
+- UTC start and end dates (`YYYY-MM-DD`, inclusive).
+- `max_events` per chunk (default 1000; maximum 1000).
+- `chunk_days` initial chunk size (default 3); oversized chunks split automatically.
 
-## Stored files
+Configure `BSD_API_KEY` under **Settings → Secrets and variables → Actions**. Never put the key in source files, workflow inputs, commits, frontend code, or chat.
 
-For each requested date range, the collector writes:
+The collector writes compressed event and odds responses plus per-chunk manifests and a run manifest. Partial results are committed when collection fails, and the workflow is then marked failed for investigation.
 
-- `events.json.gz`: event records returned by the events endpoint.
-- `odds/<event_id>.json.gz`: paginated odds records for each event.
-- `manifest.json.gz`: retrieval timestamp, counts, failures, and request count.
+## BSD Analytics app
 
-Files are written atomically. Existing per-event odds files are skipped on reruns. A failed odds request is recorded in the manifest and causes the workflow to fail so it can be investigated and rerun.
+The repository includes a first web-app prototype for **Historical Match Finder**:
+- Enter home and away team names.
+- Find the upcoming fixture automatically through BSD.
+- Fetch current pre-match consensus 1X2 prices.
+- Search archived matches for an exact match against all three historical closing consensus prices.
+
+See [APP_README.md](APP_README.md) for local setup and routes. The app uses Flask and reads the archive from disk. It must run on a trusted backend; the BSD API key is never sent to the browser. The prototype has no user authentication yet, so do not expose it publicly before adding access control.
+
+## Archive layout
+
+The collector stores data under:
+
+`data/football/<requested-range>/<chunk-range>/events.json.gz`
+
+with per-event odds files in:
+
+`data/football/<requested-range>/<chunk-range>/odds/<event_id>.json.gz`
+
+and manifests alongside them.
 
 ## API and quota notes
 
 - API base: `https://sports.bzzoiro.com/api/v2/`
 - Authentication: `Authorization: Token …`
-- Pagination uses `limit` and `offset`; page size is capped at 200.
-- The collector observes HTTP 429 `Retry-After` responses and retries.
-- The default run cap is intentionally small. Review your plan's current quota before expanding it.
-- With a free BSD key, odds are consensus-level. This archive does **not** represent bookmaker-specific prices or a guaranteed tick-by-tick odds history.
+- Pagination uses `limit` / `offset`, maximum page size 200.
+- Free-plan odds are consensus prices, not bookmaker-specific prices.
+- This is not a guaranteed complete odds tick-history archive. The app's historical exact matcher uses closing consensus prices only where all three 1X2 closing values are present.
 
 ## Data handling
 
-Keep this repository private. BSD's API licence permits internal historical archiving for research/backtesting subject to its terms, but does not permit redistributing raw API data as a standalone dataset/feed/API. Review the current BSD API licence and plan limits before use.
+Keep this repository private. BSD's API licence permits internal historical archiving for research/backtesting subject to its terms, but does not permit redistributing raw API data as a standalone dataset/feed/API. Review the current [BSD API licence](https://sports.bzzoiro.com/docs/api-license/) and plan limits before use.
