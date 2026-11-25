@@ -28,6 +28,7 @@ def parse_args():
     p.add_argument("--max-events", type=int, default=10,
                    help="Safety cap for events processed in this run (default: 10)")
     p.add_argument("--output-dir", default="data/football")
+    p.add_argument("--chunk-days", type=int, default=3, help="Initial chunk size; oversized chunks are split automatically")
     return p.parse_args()
 
 
@@ -134,31 +135,38 @@ class BSDClient:
         return results
 
 
-def main():
-    args = parse_args()
-    start, end = valid_date(args.start_date), valid_date(args.end_date)
-    if end < start:
-        raise SystemExit("--end-date must be on or after --start-date")
-    if args.max_events < 1 or args.max_events > 1000:
-        raise SystemExit("--max-events must be between 1 and 1000")
-
-    token = os.environ.get("BSD_API_KEY", "").strip()
-    if not token:
-        raise SystemExit("Missing BSD_API_KEY environment variable (configure it as a GitHub Actions secret).")
-
-    client = BSDClient(token)
-    root = Path(args.output_dir)
+def archive_range(client: BSDClient, start: date, end: date, max_events: int, root: Path):
     day_dir = root / f"{start.isoformat()}_{end.isoformat()}"
     all_events = client.paginated("events/", {
         "date_from": start.isoformat(),
         "date_to": end.isoformat(),
     })
     total_events = len(all_events)
-    events_truncated = total_events > args.max_events
-    events = all_events[:args.max_events]
+    if total_events > max_events:
+        if start == end:
+            raise RuntimeError(
+                f"{start}: {total_events} events exceed the per-chunk cap of {max_events}; "
+                "reduce --chunk-days or increase --max-events."
+            )
+        midpoint = start + (end - start).days // 2 * __import__("datetime").timedelta(days=1)
+        print(
+            f"Splitting {start}..{end} ({total_events} events) at {midpoint}",
+            flush=True,
+        )
+        left = archive_range(client, start, midpoint, max_events, root)
+        right = archive_range(client, midpoint + __import__("datetime").timedelta(days=1), end, max_events, root)
+        return {
+            "date_from": start.isoformat(),
+            "date_to": end.isoformat(),
+            "events_total_from_api": total_events,
+            "split": True,
+            "children": [left, right],
+        }
 
+    events = all_events
     atomic_gzip_json(day_dir / "events.json.gz", events)
     completed, skipped, failures = [], [], []
+    legacy_odds_dir = root / f"{start.isoformat()}_{end.isoformat()}" / "odds"
     for event in events:
         event_id = event.get("id")
         if event_id is None:
@@ -166,6 +174,14 @@ def main():
             continue
         odds_path = day_dir / "odds" / f"{event_id}.json.gz"
         if odds_path.exists():
+            skipped.append(str(event_id))
+            continue
+        # Reuse odds from an earlier unsplit archive with the same date range.
+        legacy_path = root / f"{args_start}_{args_end}" / "odds" / f"{event_id}.json.gz"
+        if legacy_path.exists() and legacy_path != odds_path:
+            odds_path.parent.mkdir(parents=True, exist_ok=True)
+            import shutil
+            shutil.copy2(legacy_path, odds_path)
             skipped.append(str(event_id))
             continue
         try:
@@ -183,8 +199,8 @@ def main():
         "retrieved_at_utc": datetime.now(timezone.utc).isoformat(),
         "events_total_from_api": total_events,
         "events_archived": len(events),
-        "events_truncated_by_cap": events_truncated,
-        "max_events_cap": args.max_events,
+        "events_truncated_by_cap": False,
+        "max_events_cap": max_events,
         "odds_completed_event_ids": completed,
         "odds_skipped_existing_event_ids": skipped,
         "failures": failures,
@@ -192,17 +208,70 @@ def main():
         "odds_scope": "Free-plan consensus odds; not bookmaker-level tick history",
     }
     atomic_gzip_json(day_dir / "manifest.json.gz", manifest)
-    print(json.dumps({
+    result = {
+        "date_from": start.isoformat(),
+        "date_to": end.isoformat(),
         "events_total_from_api": total_events,
         "events_archived": len(events),
-        "events_truncated_by_cap": events_truncated,
         "odds_completed": len(completed),
         "odds_skipped": len(skipped),
         "failures": len(failures),
-        "api_requests": client.request_count,
         "output": str(day_dir),
+    }
+    print(json.dumps(result, ensure_ascii=False), flush=True)
+    return result
+
+
+def main():
+    global args_start, args_end
+    args = parse_args()
+    start, end = valid_date(args.start_date), valid_date(args.end_date)
+    if end < start:
+        raise SystemExit("--end-date must be on or after --start-date")
+    if args.max_events < 1 or args.max_events > 1000:
+        raise SystemExit("--max-events must be between 1 and 1000")
+    if args.chunk_days < 1 or args.chunk_days > 31:
+        raise SystemExit("--chunk-days must be between 1 and 31")
+
+    token = os.environ.get("BSD_API_KEY", "").strip()
+    if not token:
+        raise SystemExit("Missing BSD_API_KEY environment variable (configure it as a GitHub Actions secret).")
+
+    args_start, args_end = start.isoformat(), end.isoformat()
+    client = BSDClient(token)
+    root = Path(args.output_dir)
+    chunks = []
+    cursor = start
+    from datetime import timedelta
+    while cursor <= end:
+        chunk_end = min(cursor + timedelta(days=args.chunk_days - 1), end)
+        chunks.append(archive_range(client, cursor, chunk_end, args.max_events, root))
+        cursor = chunk_end + timedelta(days=1)
+
+    failures = sum(item.get("failures", 0) for item in chunks)
+    summary = {
+        "api": "BSD Football API v2",
+        "date_from": start.isoformat(),
+        "date_to": end.isoformat(),
+        "retrieved_at_utc": datetime.now(timezone.utc).isoformat(),
+        "chunk_days_requested": args.chunk_days,
+        "events_total_from_api": sum(item.get("events_total_from_api", 0) for item in chunks),
+        "events_archived": sum(item.get("events_archived", 0) for item in chunks),
+        "failures": failures,
+        "api_requests": client.request_count,
+        "chunks": chunks,
+    }
+    summary_dir = root / f"{args_start}_{args_end}"
+    atomic_gzip_json(summary_dir / "run_manifest.json.gz", summary)
+    print(json.dumps({
+        "events_total_from_api": summary["events_total_from_api"],
+        "events_archived": summary["events_archived"],
+        "failures": failures,
+        "api_requests": client.request_count,
+        "chunks": len(chunks),
+        "summary": str(summary_dir / "run_manifest.json.gz"),
     }, ensure_ascii=False))
-    if failures or events_truncated:
+    if failures:
         raise SystemExit(1)
 
 
