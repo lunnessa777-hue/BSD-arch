@@ -74,19 +74,20 @@ def find_fixtures(home_name: str, away_name: str) -> list[dict]:
     for event in home_rows:
         event_id = get_value(event, "id", "event_id")
         if event_id is None or str(event_id) not in away_ids or str(event_id) in seen: continue
-        home, away = event_sides(event)
+        detail = api_get(f"events/{event_id}/")
+        if isinstance(detail, dict) and isinstance(detail.get("event"), dict):
+            detail = detail["event"]
+        if not isinstance(detail, dict): detail = event
+        home, away = event_sides(detail)
         if norm_name(home) != wanted_home or norm_name(away) != wanted_away: continue
         seen.add(str(event_id))
-        matches.append({"id": event_id, "home_team": home, "away_team": away, "date": get_value(event, "event_date", "date", "kickoff_at"), "league": get_value(event, "league_name", "league"), "status": get_value(event, "status")})
+        matches.append({"id": event_id, "home_team": home, "away_team": away, "date": get_value(detail, "event_date", "date", "kickoff_at"), "league": get_value(detail, "league_name", "league"), "status": get_value(detail, "status")})
     return sorted(matches, key=lambda x: str(x.get("date") or ""))
 
 def get_consensus_1x2(event_id: int | str) -> dict:
-    rows = paginated("odds/", {"event_id": event_id, "market": "1x2", "bookmaker_slug": "consensus", "is_live": "false"})
-    prices = {}
-    for row in rows:
-        outcome, value = str(row.get("outcome", "")).upper(), row.get("decimal_odds")
-        if outcome in ("HOME", "DRAW", "AWAY") and value is not None: prices[outcome] = float(value)
-    return {"home": prices.get("HOME"), "draw": prices.get("DRAW"), "away": prices.get("AWAY")}
+    payload = api_get(f"events/{event_id}/odds/")
+    odds = payload.get("odds", {}) if isinstance(payload, dict) else {}
+    return {"home": odds.get("home_win"), "draw": odds.get("draw"), "away": odds.get("away_win")}
 
 def price_key(value: Any) -> str | None:
     if value is None: return None
