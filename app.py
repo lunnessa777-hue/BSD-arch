@@ -44,7 +44,8 @@ def login():
         supplied_csrf = request.form.get("csrf_token", "")
         expected_csrf = session.get("login_csrf", "")
         if not expected_csrf or not hmac.compare_digest(supplied_csrf, expected_csrf):
-            return render_template("login.html", error="Oturum doğrulaması başarısız. Sayfayı yenileyip tekrar deneyin.", csrf_token=secrets.token_urlsafe(32)), 400
+            session["login_csrf"] = secrets.token_urlsafe(32)
+            return render_template("login.html", error="Oturum doğrulaması başarısız. Sayfayı yenileyip tekrar deneyin.", csrf_token=session["login_csrf"]), 400
         supplied_password = request.form.get("password", "")
         if hmac.compare_digest(supplied_password.encode("utf-8"), APP_PASSWORD.encode("utf-8")):
             session.clear()
