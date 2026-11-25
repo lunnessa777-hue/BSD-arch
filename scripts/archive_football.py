@@ -6,7 +6,6 @@ import argparse
 import gzip
 import json
 import os
-import re
 import sys
 import time
 from datetime import date, datetime, timezone
@@ -18,6 +17,8 @@ import requests
 BASE_URL = "https://sports.bzzoiro.com/api/v2/"
 PAGE_SIZE = 200
 MIN_REQUEST_INTERVAL = 0.25
+MAX_ATTEMPTS = 6
+RETRYABLE_STATUS = {408, 425, 500, 502, 503, 504}
 
 
 def parse_args():
@@ -57,26 +58,55 @@ class BSDClient:
         self.request_count = 0
 
     def get(self, path: str, params=None):
-        wait = MIN_REQUEST_INTERVAL - (time.monotonic() - self.last_request)
-        if wait > 0:
-            time.sleep(wait)
         url = urljoin(BASE_URL, path.lstrip("/"))
-        for attempt in range(6):
-            response = self.session.get(url, params=params, timeout=45)
-            self.last_request = time.monotonic()
-            self.request_count += 1
-            if response.status_code == 429:
-                retry_after = response.headers.get("Retry-After", "5")
-                try:
-                    delay = max(1.0, float(retry_after))
-                except ValueError:
-                    delay = 5.0
-                if attempt == 5:
-                    response.raise_for_status()
-                time.sleep(min(delay, 120))
-                continue
-            response.raise_for_status()
-            return response.json()
+        for attempt in range(MAX_ATTEMPTS):
+            wait = MIN_REQUEST_INTERVAL - (time.monotonic() - self.last_request)
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                response = self.session.get(url, params=params, timeout=45)
+                self.last_request = time.monotonic()
+                self.request_count += 1
+
+                if response.status_code == 429:
+                    retry_after = response.headers.get("Retry-After", "5")
+                    try:
+                        delay = max(1.0, float(retry_after))
+                    except ValueError:
+                        delay = 5.0
+                    if attempt == MAX_ATTEMPTS - 1:
+                        response.raise_for_status()
+                    time.sleep(min(delay, 120))
+                    continue
+
+                if response.status_code in RETRYABLE_STATUS:
+                    if attempt == MAX_ATTEMPTS - 1:
+                        response.raise_for_status()
+                    delay = min(2 ** attempt, 60)
+                    print(
+                        f"Temporary HTTP {response.status_code}; retrying in {delay}s "
+                        f"(attempt {attempt + 1}/{MAX_ATTEMPTS})",
+                        file=sys.stderr,
+                    )
+                    time.sleep(delay)
+                    continue
+
+                response.raise_for_status()
+                return response.json()
+
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+                self.last_request = time.monotonic()
+                self.request_count += 1
+                if attempt == MAX_ATTEMPTS - 1:
+                    raise
+                delay = min(2 ** attempt, 60)
+                print(
+                    f"Temporary network error: {exc}; retrying in {delay}s "
+                    f"(attempt {attempt + 1}/{MAX_ATTEMPTS})",
+                    file=sys.stderr,
+                )
+                time.sleep(delay)
+
         raise RuntimeError("Retry limit exceeded")
 
     def paginated(self, path: str, params: dict):
@@ -119,11 +149,13 @@ def main():
     client = BSDClient(token)
     root = Path(args.output_dir)
     day_dir = root / f"{start.isoformat()}_{end.isoformat()}"
-    events = client.paginated("events/", {
+    all_events = client.paginated("events/", {
         "date_from": start.isoformat(),
         "date_to": end.isoformat(),
     })
-    events = events[:args.max_events]
+    total_events = len(all_events)
+    events_truncated = total_events > args.max_events
+    events = all_events[:args.max_events]
 
     atomic_gzip_json(day_dir / "events.json.gz", events)
     completed, skipped, failures = [], [], []
@@ -149,7 +181,9 @@ def main():
         "date_from": start.isoformat(),
         "date_to": end.isoformat(),
         "retrieved_at_utc": datetime.now(timezone.utc).isoformat(),
-        "events_returned_by_api": len(events),
+        "events_total_from_api": total_events,
+        "events_archived": len(events),
+        "events_truncated_by_cap": events_truncated,
         "max_events_cap": args.max_events,
         "odds_completed_event_ids": completed,
         "odds_skipped_existing_event_ids": skipped,
@@ -159,14 +193,16 @@ def main():
     }
     atomic_gzip_json(day_dir / "manifest.json.gz", manifest)
     print(json.dumps({
-        "events": len(events),
+        "events_total_from_api": total_events,
+        "events_archived": len(events),
+        "events_truncated_by_cap": events_truncated,
         "odds_completed": len(completed),
         "odds_skipped": len(skipped),
         "failures": len(failures),
         "api_requests": client.request_count,
         "output": str(day_dir),
     }, ensure_ascii=False))
-    if failures:
+    if failures or events_truncated:
         raise SystemExit(1)
 
 
