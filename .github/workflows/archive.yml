@@ -1,6 +1,8 @@
 name: BSD football archive
 
 on:
+  schedule:
+    - cron: "15 2 * * *"
   workflow_dispatch:
     inputs:
       start_date:
@@ -45,17 +47,35 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --upgrade pip requests
 
+      - name: Determine archive dates
+        id: dates
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_START_DATE: ${{ inputs.start_date }}
+          INPUT_END_DATE: ${{ inputs.end_date }}
+        run: |
+          if [[ "$EVENT_NAME" == "schedule" ]]; then
+            ARCHIVE_DATE="$(date -u -d 'yesterday' +%F)"
+            echo "start_date=$ARCHIVE_DATE" >> "$GITHUB_OUTPUT"
+            echo "end_date=$ARCHIVE_DATE" >> "$GITHUB_OUTPUT"
+          else
+            echo "start_date=$INPUT_START_DATE" >> "$GITHUB_OUTPUT"
+            echo "end_date=$INPUT_END_DATE" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Collect events and odds
         id: collect
         continue-on-error: true
         env:
           BSD_API_KEY: ${{ secrets.BSD_API_KEY }}
+          MAX_EVENTS: ${{ inputs.max_events || '1000' }}
+          CHUNK_DAYS: ${{ inputs.chunk_days || '3' }}
         run: |
           python scripts/archive_football.py \
-            --start-date "${{ inputs.start_date }}" \
-            --end-date "${{ inputs.end_date }}" \
-            --max-events "${{ inputs.max_events }}" \
-            --chunk-days "${{ inputs.chunk_days }}"
+            --start-date "${{ steps.dates.outputs.start_date }}" \
+            --end-date "${{ steps.dates.outputs.end_date }}" \
+            --max-events "$MAX_EVENTS" \
+            --chunk-days "$CHUNK_DAYS"
 
       - name: Commit archive (including partial results)
         if: always() && steps.collect.outcome != 'skipped'
