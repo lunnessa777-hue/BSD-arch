@@ -41,6 +41,8 @@ jobs:
         run: python -m pip install --upgrade pip requests
 
       - name: Collect events and odds
+        id: collect
+        continue-on-error: true
         env:
           BSD_API_KEY: ${{ secrets.BSD_API_KEY }}
         run: |
@@ -49,7 +51,8 @@ jobs:
             --end-date "${{ inputs.end_date }}" \
             --max-events "${{ inputs.max_events }}"
 
-      - name: Commit archive
+      - name: Commit archive (including partial results)
+        if: always() && steps.collect.outcome != 'skipped'
         run: |
           if [[ -n "$(git status --porcelain data/)" ]]; then
             git config user.name "github-actions[bot]"
@@ -60,3 +63,9 @@ jobs:
           else
             echo "No archive changes to commit."
           fi
+
+      - name: Mark run as failed if collection was incomplete
+        if: steps.collect.outcome == 'failure'
+        run: |
+          echo "Collection was incomplete. Partial data and manifest were committed when available."
+          exit 1
