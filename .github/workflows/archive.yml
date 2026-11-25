@@ -12,9 +12,14 @@ on:
         required: true
         type: string
       max_events:
-        description: "Maximum events to process in this run (safety cap)"
+        description: "Maximum events per date chunk (safety cap)"
         required: true
-        default: "10"
+        default: "1000"
+        type: string
+      chunk_days:
+        description: "Initial date chunk size; oversized chunks split automatically"
+        required: true
+        default: "3"
         type: string
 
 permissions:
@@ -49,7 +54,8 @@ jobs:
           python scripts/archive_football.py \
             --start-date "${{ inputs.start_date }}" \
             --end-date "${{ inputs.end_date }}" \
-            --max-events "${{ inputs.max_events }}"
+            --max-events "${{ inputs.max_events }}" \
+            --chunk-days "${{ inputs.chunk_days }}"
 
       - name: Commit archive (including partial results)
         if: always() && steps.collect.outcome != 'skipped'
