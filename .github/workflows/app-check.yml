@@ -34,5 +34,30 @@ jobs:
       - name: Verify frontend files
         run: |
           test -s templates/index.html
+          test -s templates/login.html
           test -s static/app.js
           test -s static/style.css
+      - name: Test password gate
+        env:
+          BSD_APP_PASSWORD: ci-test-password
+          BSD_SESSION_SECRET: ci-test-session-secret
+        run: |
+          python - <<'PY'
+          import re
+          import app as webapp
+
+          client = webapp.app.test_client()
+          assert client.get("/").status_code == 302
+          page = client.get("/login")
+          assert page.status_code == 200
+          token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
+          assert client.post("/login", data={"csrf_token": token, "password": "wrong"}).status_code == 401
+          page = client.get("/login")
+          token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
+          assert client.post("/login", data={"csrf_token": token, "password": "ci-test-password"}).status_code == 302
+          assert client.get("/").status_code == 200
+          assert client.get("/api/health").status_code == 200
+          assert client.post("/logout").status_code == 302
+          assert client.get("/").status_code == 302
+          print("Password gate checks passed.")
+          PY
