@@ -8,7 +8,7 @@ import json
 import os
 import sys
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -26,7 +26,7 @@ def parse_args():
     p.add_argument("--start-date", required=True, help="YYYY-MM-DD (UTC date)")
     p.add_argument("--end-date", required=True, help="YYYY-MM-DD (UTC date, inclusive)")
     p.add_argument("--max-events", type=int, default=10,
-                   help="Safety cap for events processed in this run (default: 10)")
+                   help="Safety cap for events processed in each date chunk (default: 1000)")
     p.add_argument("--output-dir", default="data/football")
     p.add_argument("--chunk-days", type=int, default=3, help="Initial chunk size; oversized chunks are split automatically")
     return p.parse_args()
@@ -148,13 +148,13 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
                 f"{start}: {total_events} events exceed the per-chunk cap of {max_events}; "
                 "reduce --chunk-days or increase --max-events."
             )
-        midpoint = start + (end - start).days // 2 * __import__("datetime").timedelta(days=1)
+        midpoint = start + timedelta(days=(end - start).days // 2)
         print(
             f"Splitting {start}..{end} ({total_events} events) at {midpoint}",
             flush=True,
         )
         left = archive_range(client, start, midpoint, max_events, root)
-        right = archive_range(client, midpoint + __import__("datetime").timedelta(days=1), end, max_events, root)
+        right = archive_range(client, midpoint + timedelta(days=1), end, max_events, root)
         return {
             "date_from": start.isoformat(),
             "date_to": end.isoformat(),
@@ -166,7 +166,6 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
     events = all_events
     atomic_gzip_json(day_dir / "events.json.gz", events)
     completed, skipped, failures = [], [], []
-    legacy_odds_dir = root / f"{start.isoformat()}_{end.isoformat()}" / "odds"
     for event in events:
         event_id = event.get("id")
         if event_id is None:
@@ -242,7 +241,6 @@ def main():
     root = Path(args.output_dir)
     chunks = []
     cursor = start
-    from datetime import timedelta
     while cursor <= end:
         chunk_end = min(cursor + timedelta(days=args.chunk_days - 1), end)
         chunks.append(archive_range(client, cursor, chunk_end, args.max_events, root))
