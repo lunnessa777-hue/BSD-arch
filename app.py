@@ -1,19 +1,66 @@
 #!/usr/bin/env python3
 """BSD Analytics: private Historical Match Finder web application."""
 from __future__ import annotations
-import gzip, json, os, re, unicodedata
+import gzip, hashlib, hmac, json, os, re, secrets, unicodedata
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 import requests
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, redirect, render_template, request, session, url_for
 
 BASE_URL = "https://sports.bzzoiro.com/api/v2/"
 DATA_ROOT = Path(os.environ.get("BSD_ARCHIVE_DIR", "data/football"))
 TOKEN = os.environ.get("BSD_API_KEY", "").strip()
+APP_PASSWORD = os.environ.get("BSD_APP_PASSWORD", "")
+SESSION_SECRET = os.environ.get("BSD_SESSION_SECRET", "")
 PAGE_SIZE = 200
 app = Flask(__name__)
+app.secret_key = SESSION_SECRET or None
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=os.environ.get("BSD_COOKIE_SECURE", "0").lower() in ("1", "true", "yes"), PERMANENT_SESSION_LIFETIME=timedelta(hours=8))
+
+@app.before_request
+def require_login():
+    if request.endpoint in ("login", "static"):
+        return None
+    if not APP_PASSWORD or not SESSION_SECRET:
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "BSD_APP_PASSWORD ve BSD_SESSION_SECRET sunucu ortamında tanımlanmalı."}), 503
+        return render_template("login.html", setup_error=True, csrf_token=""), 503
+    if not session.get("authenticated"):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Oturum gerekli. Önce giriş yapın."}), 401
+        return redirect(url_for("login"))
+    return None
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if not APP_PASSWORD or not SESSION_SECRET:
+        return render_template("login.html", setup_error=True, csrf_token=""), 503
+    if session.get("authenticated") and request.method == "GET":
+        return redirect(url_for("home"))
+    if request.method == "POST":
+        supplied_csrf = request.form.get("csrf_token", "")
+        expected_csrf = session.get("login_csrf", "")
+        if not expected_csrf or not hmac.compare_digest(supplied_csrf, expected_csrf):
+            return render_template("login.html", error="Oturum doğrulaması başarısız. Sayfayı yenileyip tekrar deneyin.", csrf_token=secrets.token_urlsafe(32)), 400
+        supplied_password = request.form.get("password", "")
+        if hmac.compare_digest(supplied_password.encode("utf-8"), APP_PASSWORD.encode("utf-8")):
+            session.clear()
+            session["authenticated"] = True
+            session.permanent = True
+            return redirect(url_for("home"))
+        session["login_csrf"] = secrets.token_urlsafe(32)
+        return render_template("login.html", error="Şifre hatalı. Tekrar deneyin.", csrf_token=session["login_csrf"]), 401
+    token = secrets.token_urlsafe(32)
+    session["login_csrf"] = token
+    return render_template("login.html", error=None, setup_error=False, csrf_token=token)
+
+@app.post("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
 
 class BSDAPIError(RuntimeError):
     pass
