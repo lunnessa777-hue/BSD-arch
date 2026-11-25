@@ -248,7 +248,21 @@ def main():
         chunks.append(archive_range(client, cursor, chunk_end, args.max_events, root))
         cursor = chunk_end + timedelta(days=1)
 
-    failures = sum(item.get("failures", 0) for item in chunks)
+    def leaf_totals(items):
+        totals = {"events_archived": 0, "failures": 0, "leaf_chunks": 0}
+        for item in items:
+            if item.get("split"):
+                child = leaf_totals(item.get("children", []))
+                for key in totals:
+                    totals[key] += child[key]
+            else:
+                totals["events_archived"] += item.get("events_archived", 0)
+                totals["failures"] += item.get("failures", 0)
+                totals["leaf_chunks"] += 1
+        return totals
+
+    totals = leaf_totals(chunks)
+    failures = totals["failures"]
     summary = {
         "api": "BSD Football API v2",
         "date_from": start.isoformat(),
@@ -256,7 +270,8 @@ def main():
         "retrieved_at_utc": datetime.now(timezone.utc).isoformat(),
         "chunk_days_requested": args.chunk_days,
         "events_total_from_api": sum(item.get("events_total_from_api", 0) for item in chunks),
-        "events_archived": sum(item.get("events_archived", 0) for item in chunks),
+        "events_archived": totals["events_archived"],
+        "leaf_chunks": totals["leaf_chunks"],
         "failures": failures,
         "api_requests": client.request_count,
         "chunks": chunks,
@@ -268,7 +283,7 @@ def main():
         "events_archived": summary["events_archived"],
         "failures": failures,
         "api_requests": client.request_count,
-        "chunks": len(chunks),
+        "chunks": totals["leaf_chunks"],
         "summary": str(summary_dir / "run_manifest.json.gz"),
     }, ensure_ascii=False))
     if failures:
