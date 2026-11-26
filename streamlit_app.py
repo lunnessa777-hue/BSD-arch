@@ -127,7 +127,7 @@ with st.sidebar:
 
 st.markdown("### MATCH RESEARCH / ODDS COMPARISON")
 st.title("Historical Match Finder")
-st.caption("Bir yaklaşan maçı bul, consensus 1X2 oranlarını al ve aynı oranlarla sonuçlanmış geçmiş maçları keşfet.")
+st.caption("Bir maçı seç, mevcut tüm consensus pazarlarını geçmiş maçların kapanış oranlarıyla karşılaştır ve benzerlik yüzdesine göre sırala.")
 
 with st.container(border=True):
     st.markdown("#### 01 · Karşılaştırılacak maç")
@@ -160,7 +160,7 @@ if find_clicked:
                 st.session_state["fixtures"] = backend.find_archived_fixtures(home_name.strip(), away_name.strip())
                 st.session_state["fixture_search_done"] = True
                 st.session_state.pop("selected_fixture_id", None)
-                st.session_state.pop("current_odds", None)
+                st.session_state.pop("current_markets", None)
                 st.session_state.pop("historical_results", None)
             except backend.BSDAPIError as exc:
                 st.error(str(exc))
@@ -190,68 +190,78 @@ if fixtures:
     if st.button("MAÇI SEÇ VE ORANLARI GETİR", type="primary"):
         with st.spinner("GitHub arşivindeki consensus oranları okunuyor..."):
             try:
-                odds = backend.get_archived_consensus_1x2(selected["id"])
+                markets = backend.get_archived_market_odds(selected["id"], selected.get("archive_type", "upcoming"))
                 st.session_state["selected_fixture_id"] = selected["id"]
                 st.session_state["selected_fixture"] = selected
-                st.session_state["current_odds"] = odds
+                st.session_state["current_markets"] = markets
                 st.session_state.pop("historical_results", None)
             except backend.BSDAPIError as exc:
                 st.error(str(exc))
 
-current_odds = st.session_state.get("current_odds")
+current_markets = st.session_state.get("current_markets")
 selected_fixture = st.session_state.get("selected_fixture")
-if current_odds and selected_fixture:
+if current_markets is not None and selected_fixture:
     with st.container(border=True):
-        st.markdown("#### 03 · Consensus 1X2 oranları")
+        st.markdown("#### 03 · Maçın mevcut pazarları")
         st.write(f"**{selected_fixture['home_team']} – {selected_fixture['away_team']}**")
-        st.caption(f"{selected_fixture.get('date') or ''} · {selected_fixture.get('league') or ''} · {'Geçmiş arşiv' if selected_fixture.get('archive_type') == 'historical' else 'Yaklaşan maç arşivi'}")
-        c1, c2, c3 = st.columns(3)
-        c1.metric("1 · HOME", current_odds.get("home") or "—")
-        c2.metric("X · DRAW", current_odds.get("draw") or "—")
-        c3.metric("2 · AWAY", current_odds.get("away") or "—")
-        st.caption("Geçmiş maçlarda arşivlenmiş kapanış consensus oranları; yaklaşan maçlarda arşivlenmiş güncel consensus oranları kullanılır.")
-        if st.button("AYNI ORANLARI ARŞİVDE ARA  →", type="primary", use_container_width=True):
-            prices = [backend.price_key(current_odds.get(k)) for k in ("home", "draw", "away")]
-            if any(x is None for x in prices):
-                st.error("BSD API geçerli üç adet 1X2 oranı döndürmedi.")
-            else:
-                with st.spinner("Tarihsel arşiv indeksinde eşleşme aranıyor..."):
-                    index, stats = backend.historical_index()
-                    matches = index.get(tuple(prices), [])
-                    st.session_state["historical_results"] = matches
-                    st.session_state["historical_stats"] = stats
-                    st.session_state["searched_prices"] = prices
+        st.caption(f"{selected_fixture.get('date') or ''} · {selected_fixture.get('league') or ''} · {'Geçmiş arşiv / kapanış oranları' if selected_fixture.get('archive_type') == 'historical' else 'Yaklaşan maç arşivi / güncel oranlar'}")
+        current_rows = []
+        for item in current_markets.values():
+            current_rows.append({
+                "Pazar": item["market"],
+                "Periyot": item["period"],
+                "Çizgi": item.get("line") if item.get("line") is not None else "—",
+                "Seçim": item["outcome"],
+                "Oran": round(item["price"], 3),
+            })
+        st.metric("Kullanılabilir pazar seçimi", len(current_rows))
+        if current_rows:
+            st.dataframe(current_rows, use_container_width=True, hide_index=True)
+            st.caption("Kaynak: BSD consensus. Her satır bir pazar + seçim + varsa çizgi/periyot kombinasyonudur.")
+        else:
+            st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
+        if st.button("TÜM PAZARLARLA GEÇMİŞ MAÇLARI KARŞILAŞTIR  →", type="primary", use_container_width=True, disabled=not bool(current_markets)):
+            with st.spinner("Tüm pazarlar tarihsel kapanış oranlarıyla karşılaştırılıyor..."):
+                ranked, stats = backend.rank_historical_market_matches(current_markets)
+                st.session_state["historical_results"] = ranked
+                st.session_state["historical_stats"] = stats
+                st.session_state["searched_market_count"] = len(current_markets)
 
 if "historical_results" in st.session_state:
     matches = st.session_state["historical_results"]
     stats = st.session_state.get("historical_stats", {})
-    prices = st.session_state.get("searched_prices", [])
+    searched_count = st.session_state.get("searched_market_count", 0)
     with st.container(border=True):
-        st.markdown("#### 04 · Geçmiş eşleşmeler")
-        m1, m2 = st.columns([1, 3])
-        m1.metric("Eşleşen maç", len(matches))
-        m2.markdown("**Aranan oranlar:** " + " / ".join(prices))
+        st.markdown("#### 04 · Benzerlik sırasına göre geçmiş maçlar")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Listelenen maç", len(matches))
+        m2.metric("Karşılaştırılan seçim", searched_count)
+        m3.metric("İndekslenen geçmiş maç", f"{stats.get('indexed', 0):,}")
         if matches:
             table_rows = []
-            for item in matches:
+            for rank, item in enumerate(matches, start=1):
                 score = "—"
                 if item.get("home_score") is not None and item.get("away_score") is not None:
                     score = f"{item['home_score']}–{item['away_score']}"
                 table_rows.append({
+                    "Sıra": rank,
+                    "Benzerlik": f"{item['similarity_pct']:.1f}%",
+                    "Eşleşen seçim": f"{item['matched_selections']}/{item['total_selections']}",
+                    "Pazar kapsamı": f"{item['coverage_pct']:.1f}%",
                     "Tarih": item.get("date") or "—",
                     "Lig": item.get("league") or "—",
                     "Ev sahibi": item.get("home_team") or "—",
                     "Deplasman": item.get("away_team") or "—",
-                    "1-X-2": " / ".join(f"{item['odds'][k]:.2f}" for k in ("home", "draw", "away")),
                     "Skor": score,
                 })
             st.dataframe(table_rows, use_container_width=True, hide_index=True)
         else:
-            st.info("Bu oran kombinasyonuyla arşivde eşleşen maç bulunamadı.")
+            st.info("Arşivde karşılaştırılabilir geçmiş pazar oranı bulunamadı.")
         st.caption(
-            f"Arşiv kapsamı: {stats.get('events_seen', 0):,} maç · "
-            f"İndekse alınan: {stats.get('indexed', 0):,} maç. "
-            "Tarihsel fiyat temeli: kapanış consensus 1X2."
+            f"Arşiv taraması: {stats.get('events_seen', 0):,} maç · "
+            f"İndekse alınan: {stats.get('indexed', 0):,} maç · "
+            f"Toplam kapanış pazar seçimi: {stats.get('market_selections', 0):,}. "
+            "Benzerlik; eşleşen seçimlerin oran farkı ve bulunmayan pazarların sıfır katkısı üzerinden hesaplanır."
         )
 
 st.divider()
