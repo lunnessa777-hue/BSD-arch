@@ -1,16 +1,30 @@
 # BSD Analytics — Historical Match Finder
 
-Private web application prototype for exact consensus 1X2 historical match searches.
+Private football research application for comparing all available BSD consensus odds markets against archived historical closing prices.
 
-## Current flow
+## Current workflow
 
-1. Enter home and away team names.
-2. Search upcoming BSD fixtures and preserve home/away order.
-3. Select the intended fixture when more than one result is returned.
-4. Fetch its current pre-match consensus 1X2 prices.
-5. Search the private archive for an exact match against all three historical **closing consensus** prices.
+1. Enter the home and away team names.
+2. Find the fixture in the upcoming or historical archive.
+3. Load every consensus market selection archived for that fixture.
+4. Compare each selection with the same market, outcome, period and line in historical matches.
+5. Rank historical matches by an overall odds-similarity percentage.
 
-The historical index deliberately does not mix opening, last-observed, and closing prices. Historical rows without all three closing prices are excluded rather than guessed.
+## Similarity calculation
+
+Each current market selection is matched to the identical historical selection (market + period + line + outcome + push rule). A matched selection receives:
+
+`100 × (1 − |current price − historical closing price| / max(current price, historical closing price))`
+
+The match score is the arithmetic mean across **all selections available for the selected fixture**. A missing historical selection contributes zero, so a match with broad market coverage ranks above a match that happens to match only a few odds. Results are sorted by similarity, then by number of matched selections.
+
+This is a descriptive price-distance score, not a probability that the same result will occur and not a betting recommendation.
+
+## Market coverage and limitations
+
+The application uses all consensus market rows exposed by the BSD odds feed for the selected fixture. Availability varies by match and competition. BSD currently prices match result, total goals, BTTS, double chance, draw no bet, Asian handicap, total corners, clean sheet and win-to-nil, including supported half-time/second-half variants. Markets that BSD does not price (for example cards, correct score, goalscorers and some combination/team-total markets) cannot be compared.
+
+The free BSD plan returns consensus prices, not bookmaker-specific odds. Historical comparisons use `closing_decimal_odds`; upcoming fixture comparisons use the archived pre-match `decimal_odds`. The application does not reconstruct historical live price movements.
 
 ## Run locally
 
@@ -29,39 +43,18 @@ python app.py
 
 Open http://127.0.0.1:8000.
 
-PowerShell:
-
-```powershell
-$env:BSD_API_KEY="your-token"
-$env:BSD_APP_PASSWORD="choose-a-long-unique-password"
-$env:BSD_SESSION_SECRET=(python -c "import secrets; print(secrets.token_urlsafe(48))")
-$env:BSD_ARCHIVE_DIR="data/football"
-python app.py
-```
-
-## Routes
-
-- `GET /api/fixtures?home=...&away=...`
-- `GET /api/fixture/{event_id}/odds`
-- `GET /api/historical-matches?home=...&draw=...&away=...`
-- `POST /api/rebuild-index`
-- `GET /api/health`
-- `GET/POST /login` and `POST /logout`
-
 ## Security and deployment
 
 - Keep the repository private.
 - Never put `BSD_API_KEY` in frontend code, committed files, or public build variables.
-- The backend reads the archive locally; the browser never receives the API key or raw archive.
-- The dashboard and API routes require a successful password login. Configure `BSD_APP_PASSWORD` and a long random `BSD_SESSION_SECRET`; if either is missing, the app fails closed.
-- Sessions are signed, HTTP-only, SameSite=Lax cookies with an eight-hour lifetime. Set `BSD_COOKIE_SECURE=1` when running behind HTTPS.
-- This is a basic single-password gate, not a full identity provider or a substitute for HTTPS, a production WSGI server, and network-level access controls.
-- Use a production WSGI server and HTTPS for deployment; do not expose Flask's development server.
+- The Streamlit app reads the local archive; it does not call BSD during searches.
+- Configure `BSD_APP_PASSWORD` in Streamlit Secrets.
+- Use HTTPS and a production server for any public-facing deployment.
 
-## Data caveats
+## Archive layout
 
-- BSD consensus prices are aggregate prices, not bookmaker-specific prices.
-- Exact comparison normalizes decimal odds to two decimal places.
-- Current fixture prices use the current pre-match consensus `decimal_odds`; historical prices use `closing_decimal_odds`.
-- This is not tick-history reconstruction. A missing closing price is not fabricated.
-- Expected archive layout: `data/football/<range>/<chunk>/events.json.gz` and `odds/<event_id>.json.gz`.
+Historical chunks: `data/football/<range>/events.json.gz` and `odds/<event_id>.json.gz`.
+
+Upcoming snapshot: `data/football/upcoming/events.json.gz` and `odds/<event_id>.json.gz`.
+
+The archive workflow now fetches the complete available consensus odds feed for each upcoming fixture, rather than only the small fixed event-odds summary.
