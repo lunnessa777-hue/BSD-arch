@@ -330,6 +330,109 @@ if "historical_results" in st.session_state:
             "Benzerlik; eşleşen seçimlerin oran farkı ve bulunmayan pazarların sıfır katkısı üzerinden hesaplanır."
         )
 
+
+with st.container(border=True):
+    st.markdown("#### 05 · Excel tarzı tüm pazarlar oran tablosu")
+    st.caption("Arşivde bulunan tüm maçların açılış consensus oranları. Her maç bir satır, her pazar seçimi ayrı sütundur. Filtreler yalnızca arşivlenmiş veriler üzerinde çalışır.")
+    with st.spinner("Arşivdeki tüm açılış oranları tabloya hazırlanıyor..."):
+        market_matches, market_stats = backend.historical_market_index()
+
+    if not market_matches:
+        st.info("Açılış oranı bulunan geçmiş maç henüz indekslenmemiş.")
+    else:
+        market_labels = {}
+        for match in market_matches:
+            for identity, price_row in match.get("markets", {}).items():
+                label_parts = [
+                    str(price_row.get("market") or "Pazar"),
+                    str(price_row.get("period") or "full_time"),
+                ]
+                if price_row.get("line") is not None:
+                    label_parts.append(f"Çizgi {price_row['line']}")
+                label_parts.append(str(price_row.get("outcome") or "Seçim"))
+                label = " | ".join(label_parts)
+                market_labels[identity] = label
+
+        odds_columns = sorted(set(market_labels.values()), key=str.casefold)
+        base_rows = []
+        for match in market_matches:
+            row = {
+                "Tarih": match.get("date") or "—",
+                "Lig": match.get("league") or "—",
+                "Ev sahibi": match.get("home_team") or "—",
+                "Deplasman": match.get("away_team") or "—",
+                "İY Skoru": (
+                    f"{match['half_time_home_score']}–{match['half_time_away_score']}"
+                    if match.get("half_time_home_score") is not None and match.get("half_time_away_score") is not None else "—"
+                ),
+                "MS Skoru": (
+                    f"{match['home_score']}–{match['away_score']}"
+                    if match.get("home_score") is not None and match.get("away_score") is not None else "—"
+                ),
+            }
+            row["_match_date"] = match_date(match.get("date"))
+            for identity, price_row in match.get("markets", {}).items():
+                row[market_labels[identity]] = round(float(price_row["price"]), 3)
+            base_rows.append(row)
+
+        filter_a, filter_b, filter_c = st.columns(3)
+        with filter_a:
+            table_home_options = sorted({r["Ev sahibi"] for r in base_rows if r["Ev sahibi"] != "—"}, key=str.casefold)
+            table_home = st.multiselect("Ev sahibi", table_home_options, key="market_table_home")
+        with filter_b:
+            table_away_options = sorted({r["Deplasman"] for r in base_rows if r["Deplasman"] != "—"}, key=str.casefold)
+            table_away = st.multiselect("Deplasman", table_away_options, key="market_table_away")
+        with filter_c:
+            table_league_options = sorted({r["Lig"] for r in base_rows if r["Lig"] != "—"}, key=str.casefold)
+            table_leagues = st.multiselect("Lig", table_league_options, key="market_table_leagues")
+
+        date_values = [r["_match_date"] for r in base_rows if r["_match_date"] is not None]
+        date_col1, date_col2, date_col3 = st.columns([1, 1, 2])
+        with date_col1:
+            date_from = st.date_input("Başlangıç tarihi", value=min(date_values) if date_values else date.today(), key="market_table_date_from")
+        with date_col2:
+            date_to = st.date_input("Bitiş tarihi", value=max(date_values) if date_values else date.today(), key="market_table_date_to")
+        with date_col3:
+            chosen_odds_column = st.selectbox("Oran filtresi uygulanacak sütun", ["Filtre yok"] + odds_columns, key="market_table_odds_column")
+
+        range_col1, range_col2 = st.columns(2)
+        with range_col1:
+            odds_min = st.number_input("Minimum oran", min_value=1.001, value=1.001, step=0.05, key="market_table_odds_min")
+        with range_col2:
+            odds_max = st.number_input("Maksimum oran", min_value=1.001, value=100.0, step=0.5, key="market_table_odds_max")
+
+        filtered_rows = []
+        for row in base_rows:
+            if table_home and row["Ev sahibi"] not in table_home:
+                continue
+            if table_away and row["Deplasman"] not in table_away:
+                continue
+            if table_leagues and row["Lig"] not in table_leagues:
+                continue
+            match_day = row["_match_date"]
+            if match_day and (match_day < date_from or match_day > date_to):
+                continue
+            if chosen_odds_column != "Filtre yok":
+                price = row.get(chosen_odds_column)
+                if price is None or price < odds_min or price > odds_max:
+                    continue
+            filtered_rows.append({k: v for k, v in row.items() if not k.startswith("_")})
+
+        st.caption(f"Filtre sonucu: {len(filtered_rows):,} / {len(base_rows):,} maç · {len(odds_columns):,} farklı pazar seçimi sütunu")
+        if odds_max < odds_min:
+            st.warning("Maksimum oran minimum orandan küçük olamaz.")
+        else:
+            st.dataframe(filtered_rows, use_container_width=True, hide_index=True, height=560)
+            if filtered_rows:
+                import pandas as pd
+                csv_data = pd.DataFrame(filtered_rows).to_csv(index=False).encode("utf-8-sig")
+                st.download_button(
+                    "FİLTRELENMİŞ TABLOYU CSV OLARAK İNDİR",
+                    data=csv_data,
+                    file_name="bsd_acilis_oranlari.csv",
+                    mime="text/csv",
+                )
+
 st.divider()
 st.markdown("#### Arşiv yönetimi")
 if st.button("ARŞİV İNDEKSİNİ YENİLE"):
