@@ -66,9 +66,6 @@ if not APP_PASSWORD:
     st.error("BSD_APP_PASSWORD tanımlı değil. Streamlit uygulama ayarlarında Secrets bölümüne ekle.")
     st.stop()
 
-if not BSD_API_KEY:
-    st.warning("BSD_API_KEY tanımlı değil. BSD API üzerinden fikstür ve güncel oran araması çalışmaz.")
-    
 if not st.session_state.get("authenticated", False):
     login_screen()
     st.stop()
