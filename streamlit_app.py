@@ -386,6 +386,32 @@ with st.container(border=True):
             table_league_options = sorted({r["Lig"] for r in base_rows if r["Lig"] != "—"}, key=str.casefold)
             table_leagues = st.multiselect("Lig", table_league_options, key="market_table_leagues")
 
+        pin_col1, pin_col2 = st.columns(2)
+        with pin_col1:
+            pin_home_query = st.text_input(
+                "Ev sahibi takımını ara ve sabitle",
+                placeholder="Takım adını yaz...",
+                key="market_table_pin_home",
+                help="Eşleşen ev sahibi maçları tablonun en üstüne taşınır ve kırmızı arka planla vurgulanır.",
+            ).strip().casefold()
+        with pin_col2:
+            pin_away_query = st.text_input(
+                "Deplasman takımını ara ve sabitle",
+                placeholder="Takım adını yaz...",
+                key="market_table_pin_away",
+                help="Eşleşen deplasman maçları tablonun en üstüne taşınır ve kırmızı arka planla vurgulanır.",
+            ).strip().casefold()
+
+        score_options = sorted({
+            r["MS Skoru"] for r in base_rows if r["MS Skoru"] != "—"
+        })
+        selected_scores = st.multiselect(
+            "MS skoru filtresi",
+            score_options,
+            key="market_table_scores",
+            help="Bir veya birden fazla kesin maç sonu skorunu seçebilirsin.",
+        )
+
         date_values = [r["_match_date"] for r in base_rows if r["_match_date"] is not None]
         date_col1, date_col2, date_col3 = st.columns([1, 1, 2])
         with date_col1:
@@ -435,6 +461,8 @@ with st.container(border=True):
                 continue
             if table_leagues and row["Lig"] not in table_leagues:
                 continue
+            if selected_scores and row["MS Skoru"] not in selected_scores:
+                continue
             match_day = row["_match_date"]
             if match_day and (match_day < date_from or match_day > date_to):
                 continue
@@ -447,19 +475,39 @@ with st.container(border=True):
                 if price is None or price < lower or price > upper:
                     break
             else:
-                filtered_rows.append({k: v for k, v in row.items() if not k.startswith("_")})
+                display_row = {k: v for k, v in row.items() if not k.startswith("_")}
+                home_hit = bool(pin_home_query and pin_home_query in str(row["Ev sahibi"]).casefold())
+                away_hit = bool(pin_away_query and pin_away_query in str(row["Deplasman"]).casefold())
+                display_row["_pin_priority"] = 0 if (home_hit or away_hit) else 1
+                display_row["_pinned"] = home_hit or away_hit
+                filtered_rows.append(display_row)
                 continue
             if invalid_range:
                 continue
 
-        st.caption(f"Filtre sonucu: {len(filtered_rows):,} / {len(base_rows):,} maç · {len(odds_columns):,} farklı pazar seçimi sütunu")
+        filtered_rows.sort(key=lambda row: (row["_pin_priority"], row["Tarih"]), reverse=False)
+        pinned_count = sum(1 for row in filtered_rows if row["_pinned"])
+        visible_rows = [
+            {k: v for k, v in row.items() if not k.startswith("_")}
+            for row in filtered_rows
+        ]
+
+        st.caption(f"Filtre sonucu: {len(visible_rows):,} / {len(base_rows):,} maç · {len(odds_columns):,} farklı pazar seçimi sütunu · Sabitlenen: {pinned_count:,}")
         if any(upper < lower for lower, upper in odds_ranges.values()):
             st.warning("Bir veya daha fazla oran sütununda maksimum oran minimum orandan küçük olamaz.")
         else:
-            st.dataframe(filtered_rows, use_container_width=True, hide_index=True, height=560)
-            if filtered_rows:
-                import pandas as pd
-                csv_data = pd.DataFrame(filtered_rows).to_csv(index=False).encode("utf-8-sig")
+            import pandas as pd
+            display_df = pd.DataFrame(visible_rows)
+            if pinned_count:
+                pinned_flags = [row["_pinned"] for row in filtered_rows]
+                def highlight_pinned(row):
+                    if pinned_flags[row.name]:
+                        return ["background-color: #ff3b30; color: #000000; font-weight: 700"] * len(row)
+                    return [""] * len(row)
+                display_df = display_df.style.apply(highlight_pinned, axis=1)
+            st.dataframe(display_df, use_container_width=True, hide_index=True, height=560)
+            if visible_rows:
+                csv_data = pd.DataFrame(visible_rows).to_csv(index=False).encode("utf-8-sig")
                 st.download_button(
                     "FİLTRELENMİŞ TABLOYU CSV OLARAK İNDİR",
                     data=csv_data,
