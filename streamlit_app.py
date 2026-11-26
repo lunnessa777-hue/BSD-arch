@@ -386,22 +386,6 @@ with st.container(border=True):
             table_league_options = sorted({r["Lig"] for r in base_rows if r["Lig"] != "—"}, key=str.casefold)
             table_leagues = st.multiselect("Lig", table_league_options, key="market_table_leagues")
 
-        pin_col1, pin_col2 = st.columns(2)
-        with pin_col1:
-            pin_home_query = st.text_input(
-                "Ev sahibi takımını ara ve sabitle",
-                placeholder="Takım adını yaz...",
-                key="market_table_pin_home",
-                help="Eşleşen ev sahibi maçları tablonun en üstüne taşınır ve kırmızı arka planla vurgulanır.",
-            ).strip().casefold()
-        with pin_col2:
-            pin_away_query = st.text_input(
-                "Deplasman takımını ara ve sabitle",
-                placeholder="Takım adını yaz...",
-                key="market_table_pin_away",
-                help="Eşleşen deplasman maçları tablonun en üstüne taşınır ve kırmızı arka planla vurgulanır.",
-            ).strip().casefold()
-
         score_options = sorted({
             r["MS Skoru"] for r in base_rows if r["MS Skoru"] != "—"
         })
@@ -455,10 +439,6 @@ with st.container(border=True):
 
         filtered_rows = []
         for row in base_rows:
-            if table_home and row["Ev sahibi"] not in table_home:
-                continue
-            if table_away and row["Deplasman"] not in table_away:
-                continue
             if table_leagues and row["Lig"] not in table_leagues:
                 continue
             if selected_scores and row["MS Skoru"] not in selected_scores:
@@ -476,8 +456,8 @@ with st.container(border=True):
                     break
             else:
                 display_row = {k: v for k, v in row.items() if not k.startswith("_")}
-                home_hit = bool(pin_home_query and pin_home_query in str(row["Ev sahibi"]).casefold())
-                away_hit = bool(pin_away_query and pin_away_query in str(row["Deplasman"]).casefold())
+                home_hit = str(row["Ev sahibi"]).casefold() in {name.casefold() for name in table_home}
+                away_hit = str(row["Deplasman"]).casefold() in {name.casefold() for name in table_away}
                 display_row["_pin_priority"] = 0 if (home_hit or away_hit) else 1
                 display_row["_pinned"] = home_hit or away_hit
                 filtered_rows.append(display_row)
@@ -505,7 +485,9 @@ with st.container(border=True):
                         return ["background-color: #ff3b30; color: #000000; font-weight: 700"] * len(row)
                     return [""] * len(row)
                 display_df = display_df.style.apply(highlight_pinned, axis=1)
-            st.dataframe(display_df, use_container_width=True, hide_index=True, height=560)
+                st.dataframe(display_df, use_container_width=True, height=560)
+            else:
+                st.dataframe(display_df, use_container_width=True, hide_index=True, height=560)
             if visible_rows:
                 csv_data = pd.DataFrame(visible_rows).to_csv(index=False).encode("utf-8-sig")
                 st.download_button(
