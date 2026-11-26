@@ -290,3 +290,39 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def archive_upcoming(client: BSDClient, root: Path, horizon_days: int = 45, max_events: int = 500):
+    """Persist upcoming fixtures and their current consensus odds for app-side lookup."""
+    today = datetime.now(timezone.utc).date()
+    end = today + timedelta(days=horizon_days)
+    events = client.paginated("events/", {
+        "status": "upcoming",
+        "date_from": today.isoformat(),
+        "date_to": end.isoformat(),
+    })
+    events = events[:max_events]
+    out = root / "upcoming"
+    atomic_gzip_json(out / "events.json.gz", events)
+    completed, failures = 0, []
+    for event in events:
+        event_id = event.get("id") or event.get("event_id")
+        if event_id is None:
+            continue
+        try:
+            payload = client.get(f"events/{event_id}/odds/")
+            atomic_gzip_json(out / "odds" / f"{event_id}.json.gz", payload)
+            completed += 1
+        except Exception as exc:
+            failures.append({"event_id": event_id, "error": str(exc)})
+            print(f"Upcoming odds collection failed for {event_id}: {exc}", file=sys.stderr)
+    manifest = {
+        "date_from": today.isoformat(), "date_to": end.isoformat(),
+        "events_archived": len(events), "odds_archived": completed,
+        "failures": failures, "retrieved_at_utc": datetime.now(timezone.utc).isoformat(),
+    }
+    atomic_gzip_json(out / "manifest.json.gz", manifest)
+    print(json.dumps({"upcoming_events": len(events), "upcoming_odds": completed,
+                      "upcoming_failures": len(failures)}, ensure_ascii=False), flush=True)
+    if failures:
+        raise RuntimeError(f"{len(failures)} upcoming odds requests failed")
