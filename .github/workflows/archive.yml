@@ -7,11 +7,11 @@ on:
     inputs:
       start_date:
         description: "Start date (UTC), YYYY-MM-DD"
-        required: true
+        required: false
         type: string
       end_date:
         description: "End date (UTC), YYYY-MM-DD"
-        required: true
+        required: false
         type: string
       max_events:
         description: "Maximum events per date chunk (safety cap)"
@@ -54,7 +54,7 @@ jobs:
           INPUT_START_DATE: ${{ inputs.start_date }}
           INPUT_END_DATE: ${{ inputs.end_date }}
         run: |
-          if [[ "$EVENT_NAME" == "schedule" ]]; then
+          if [[ "$EVENT_NAME" == "schedule" || -z "$INPUT_START_DATE" || -z "$INPUT_END_DATE" ]]; then
             ARCHIVE_DATE="$(date -u -d 'yesterday' +%F)"
             echo "start_date=$ARCHIVE_DATE" >> "$GITHUB_OUTPUT"
             echo "end_date=$ARCHIVE_DATE" >> "$GITHUB_OUTPUT"
