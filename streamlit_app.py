@@ -288,6 +288,23 @@ if "historical_results" in st.session_state:
                 score = "—"
                 if item.get("home_score") is not None and item.get("away_score") is not None:
                     score = f"{item['home_score']}–{item['away_score']}"
+                ht_score = "—"
+                ht_home, ht_away = item.get("half_time_home_score"), item.get("half_time_away_score")
+                if ht_home is not None and ht_away is not None:
+                    ht_score = f"{ht_home}–{ht_away}"
+
+                def result_code(home_goals, away_goals):
+                    if home_goals is None or away_goals is None:
+                        return None
+                    if home_goals > away_goals:
+                        return "1"
+                    if home_goals < away_goals:
+                        return "2"
+                    return "X"
+
+                ht_result = result_code(ht_home, ht_away)
+                ft_result = result_code(item.get("home_score"), item.get("away_score"))
+                ht_ft = f"{ht_result}/{ft_result}" if ht_result and ft_result else "—"
                 table_rows.append({
                     "Sıra": rank,
                     "Benzerlik": f"{item['similarity_pct']:.1f}%",
@@ -297,7 +314,9 @@ if "historical_results" in st.session_state:
                     "Lig": item.get("league") or "—",
                     "Ev sahibi": item.get("home_team") or "—",
                     "Deplasman": item.get("away_team") or "—",
-                    "Skor": score,
+                    "İY Skoru": ht_score,
+                    "MS Skoru": score,
+                    "HT/FT": ht_ft,
                 })
             st.dataframe(table_rows, use_container_width=True, hide_index=True)
             if not filtered_matches:
