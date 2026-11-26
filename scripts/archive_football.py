@@ -163,7 +163,31 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
             "children": [left, right],
         }
 
-    events = all_events
+    # The list endpoint is a fixture index. Scores (especially half-time)
+    # are documented on the per-event detail endpoint, so enrich each archived
+    # event before writing it. Rerunning a date range also backfills old archives.
+    events = []
+    detail_failures = []
+    for summary in all_events:
+        event_id = summary.get("id") or summary.get("event_id")
+        if event_id is None:
+            events.append(summary)
+            detail_failures.append({"event": summary, "error": "Event has no id"})
+            continue
+        try:
+            detail = client.get(f"events/{event_id}/")
+            if isinstance(detail, dict) and isinstance(detail.get("event"), dict):
+                detail = detail["event"]
+            if isinstance(detail, dict):
+                events.append({**summary, **detail})
+            else:
+                events.append(summary)
+                detail_failures.append({"event_id": event_id, "error": "Unexpected event detail response"})
+        except Exception as exc:
+            events.append(summary)
+            detail_failures.append({"event_id": event_id, "error": str(exc)})
+            print(f"Event detail collection failed for {event_id}: {exc}", file=sys.stderr)
+
     atomic_gzip_json(day_dir / "events.json.gz", events)
     completed, skipped, failures = [], [], []
     for event in events:
@@ -203,6 +227,8 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
         "odds_completed_event_ids": completed,
         "odds_skipped_existing_event_ids": skipped,
         "failures": failures,
+        "event_detail_failures": detail_failures,
+        "event_details_fetched": len(events) - len(detail_failures),
         "api_requests": client.request_count,
         "odds_scope": "Free-plan consensus odds; not bookmaker-level tick history",
     }
@@ -214,7 +240,9 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
         "events_archived": len(events),
         "odds_completed": len(completed),
         "odds_skipped": len(skipped),
-        "failures": len(failures),
+        "failures": len(failures) + len(detail_failures),
+        "event_details_fetched": len(events) - len(detail_failures),
+        "event_detail_failures": len(detail_failures),
         "output": str(day_dir),
     }
     print(json.dumps(result, ensure_ascii=False), flush=True)
