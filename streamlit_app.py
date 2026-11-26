@@ -3,7 +3,7 @@ from __future__ import annotations
 import hmac
 import os
 from pathlib import Path
-from datetime import datetime
+from datetime import date, datetime
 
 import streamlit as st
 
@@ -87,6 +87,16 @@ hr { border-color: #d3dce7 !important; }
 .login-card { max-width: 440px; margin: 12vh auto 0 auto; padding: 2rem; background: #ffffff; color: #17263b; border: 1px solid #d3dce7; border-radius: 14px; box-shadow: 0 12px 34px rgba(24,45,72,.09); }
 </style>
 """, unsafe_allow_html=True)
+
+def match_date(value):
+    """Convert BSD ISO timestamps to dates for the result filters."""
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except (TypeError, ValueError):
+        return None
+
 
 def login_screen() -> None:
     st.markdown('<div class="login-card">', unsafe_allow_html=True)
@@ -238,8 +248,45 @@ if "historical_results" in st.session_state:
         m2.metric("Karşılaştırılan seçim", searched_count)
         m3.metric("İndekslenen geçmiş maç", f"{stats.get('indexed', 0):,}")
         if matches:
+            dated_matches = [(item, match_date(item.get("date"))) for item in matches]
+            available_dates = [match_day for _, match_day in dated_matches if match_day is not None]
+            available_homes = sorted({str(item.get("home_team") or "").strip() for item in matches if item.get("home_team")}, key=str.casefold)
+
+            filter_home_col, filter_date_col = st.columns([1, 2])
+            with filter_home_col:
+                selected_home_filter = st.selectbox("Ev sahibi filtresi", ["Tüm ev sahipleri"] + available_homes, key="historical_home_filter")
+            with filter_date_col:
+                if available_dates:
+                    selected_date_range = st.date_input(
+                        "Maç tarihi aralığı",
+                        value=(min(available_dates), max(available_dates)),
+                        min_value=min(available_dates),
+                        max_value=max(available_dates),
+                        key="historical_date_filter",
+                    )
+                else:
+                    selected_date_range = ()
+
+            if isinstance(selected_date_range, (tuple, list)) and len(selected_date_range) == 2:
+                date_start, date_end = selected_date_range
+            elif isinstance(selected_date_range, (tuple, list)) and len(selected_date_range) == 1:
+                date_start = date_end = selected_date_range[0]
+            else:
+                date_start = date_end = None
+
+            filtered_matches = []
+            for item, match_day in dated_matches:
+                if selected_home_filter != "Tüm ev sahipleri" and item.get("home_team") != selected_home_filter:
+                    continue
+                if date_start and (match_day is None or match_day < date_start):
+                    continue
+                if date_end and (match_day is None or match_day > date_end):
+                    continue
+                filtered_matches.append(item)
+
+            st.caption(f"Filtre sonucu: {len(filtered_matches):,} / {len(matches):,} maç")
             table_rows = []
-            for rank, item in enumerate(matches, start=1):
+            for rank, item in enumerate(filtered_matches, start=1):
                 score = "—"
                 if item.get("home_score") is not None and item.get("away_score") is not None:
                     score = f"{item['home_score']}–{item['away_score']}"
@@ -255,6 +302,8 @@ if "historical_results" in st.session_state:
                     "Skor": score,
                 })
             st.dataframe(table_rows, use_container_width=True, hide_index=True)
+            if not filtered_matches:
+                st.info("Seçilen ev sahibi ve tarih aralığında eşleşen geçmiş maç bulunamadı.")
         else:
             st.info("Arşivde karşılaştırılabilir geçmiş pazar oranı bulunamadı.")
         st.caption(
