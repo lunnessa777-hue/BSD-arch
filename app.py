@@ -120,22 +120,17 @@ def score_pair(event: dict, period: str) -> tuple[Any, Any]:
     if home is not None and away is not None:
         return home, away
 
-    for container_key in ("score", "scores", "result", "results", "half_time", "halftime", "ht"):
-        container = event.get(container_key)
-        if not isinstance(container, dict):
-            continue
-        for key in nested_keys:
+    containers = [event]
+    containers.extend(
+        value for key in ("score", "scores", "result", "results", "half_time", "halftime", "ht")
+        if isinstance((value := event.get(key)), dict)
+    )
+    for container in containers:
+        for key in (*nested_keys, *pair_keys):
             pair = container.get(key)
             if isinstance(pair, dict):
-                h = get_value(pair, "home", "home_score", "home_goals")
-                a = get_value(pair, "away", "away_score", "away_goals")
-                if h is not None and a is not None:
-                    return h, a
-        for key in pair_keys:
-            pair = container.get(key)
-            if isinstance(pair, dict):
-                h = get_value(pair, "home", "home_score", "home_goals")
-                a = get_value(pair, "away", "away_score", "away_goals")
+                h = get_value(pair, "home", "home_score", "home_goals", "h")
+                a = get_value(pair, "away", "away_score", "away_goals", "a")
                 if h is not None and a is not None:
                     return h, a
             if isinstance(pair, str):
