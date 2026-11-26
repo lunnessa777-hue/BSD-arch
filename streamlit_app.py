@@ -33,16 +33,49 @@ import app as backend  # noqa: E402
 
 st.markdown("""
 <style>
-:root { color-scheme: dark; }
-.stApp { background: #080e18; }
-[data-testid="stSidebar"] { background: #0c1624; border-right: 1px solid #26384d; }
-.block-container { max-width: 1440px; padding-top: 2rem; }
-h1,h2,h3,p,label { color: #edf3fa; }
-div[data-testid="stMetric"] { background: #111e2e; border: 1px solid #26384d; padding: 16px; border-radius: 10px; }
-div[data-testid="stMetricValue"] { color: #55d6a3; }
-.stButton > button, .stFormSubmitButton > button { border-radius: 7px; font-weight: 700; }
-small, .muted { color: #91a4ba; }
-.login-card { max-width: 440px; margin: 12vh auto 0 auto; padding: 2rem; background: #111e2e; border: 1px solid #26384d; border-radius: 14px; }
+:root { color-scheme: light; }
+.stApp { background: #f3f6fa; color: #17263b; }
+[data-testid="stHeader"] { background: rgba(243,246,250,.96); }
+.block-container { max-width: 1440px; padding-top: 2.1rem; padding-bottom: 3rem; }
+[data-testid="stSidebar"] { background: #14243a; border-right: 1px solid #263b55; }
+[data-testid="stSidebar"] * { color: #f4f7fb !important; }
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+[data-testid="stSidebar"] .stCaption { color: #c5d2e2 !important; }
+h1,h2,h3,h4,p,label,[data-testid="stMarkdownContainer"] { color: #17263b; }
+h1 { font-weight: 750; letter-spacing: -.035em; }
+h2,h3,h4 { font-weight: 700; }
+.stCaption, [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] * { color: #52647a !important; }
+[data-testid="stWidgetLabel"], [data-testid="stWidgetLabel"] * { color: #263b55 !important; font-weight: 650 !important; }
+[data-testid="stTextInput"] input, [data-testid="stNumberInput"] input,
+[data-testid="stDateInput"] input, [data-testid="stSelectbox"] [data-baseweb="select"] > div,
+[data-testid="stMultiSelect"] [data-baseweb="select"] > div {
+  background: #ffffff !important; color: #17263b !important;
+  border: 1px solid #aab8c9 !important; border-radius: 8px !important;
+}
+input::placeholder { color: #66788e !important; opacity: 1 !important; }
+[data-baseweb="popover"], [data-baseweb="menu"], [role="listbox"] {
+  background: #ffffff !important; color: #17263b !important;
+}
+[role="option"], [role="option"] * { color: #17263b !important; }
+[data-testid="stVerticalBlockBorderWrapper"] {
+  background: #ffffff; border: 1px solid #d3dce7; border-radius: 12px;
+  box-shadow: 0 5px 18px rgba(24,45,72,.055);
+}
+div[data-testid="stMetric"] { background: #ffffff; border: 1px solid #d3dce7; padding: 17px; border-radius: 10px; }
+div[data-testid="stMetricLabel"], div[data-testid="stMetricLabel"] * { color: #52647a !important; }
+div[data-testid="stMetricValue"], div[data-testid="stMetricValue"] * { color: #087f70 !important; font-weight: 750; }
+.stButton > button, .stFormSubmitButton > button {
+  border-radius: 8px; font-weight: 750; min-height: 2.8rem;
+  border: 1px solid #9aabba; color: #17263b; background: #ffffff;
+}
+.stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"] {
+  background: #087f70 !important; color: #ffffff !important; border-color: #087f70 !important;
+}
+.stButton > button:hover, .stFormSubmitButton > button:hover { border-color: #087f70; color: #075f55; }
+[data-testid="stDataFrame"], [data-testid="stTable"] { border: 1px solid #d3dce7; border-radius: 8px; overflow: hidden; }
+[data-testid="stAlert"] { border-radius: 9px; }
+hr { border-color: #d3dce7 !important; }
+.login-card { max-width: 440px; margin: 12vh auto 0 auto; padding: 2rem; background: #ffffff; color: #17263b; border: 1px solid #d3dce7; border-radius: 14px; box-shadow: 0 12px 34px rgba(24,45,72,.09); }
 </style>
 """, unsafe_allow_html=True)
 
