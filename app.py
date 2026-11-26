@@ -491,23 +491,8 @@ def get_archived_market_odds(event_id: int | str, archive_type: str = "upcoming"
         path = DATA_ROOT / "upcoming" / "odds" / f"{event_id}.json.gz"
         payload = read_gzip_json(path)
         if isinstance(payload, list):
-            return _consensus_rows(payload, "decimal_odds")
-        # Compatibility with older upcoming snapshots that stored only the
-        # eleven-field /events/{id}/odds summary.
-        if isinstance(payload, dict):
-            odds = payload.get("odds", payload)
-            if isinstance(odds, dict):
-                rows = []
-                for field, market, outcome in (
-                    ("home_win", "1x2", "HOME"), ("draw", "1x2", "DRAW"), ("away_win", "1x2", "AWAY"),
-                    ("over_15_goals", "over_under_15", "over"), ("under_15_goals", "over_under_15", "under"),
-                    ("over_25_goals", "over_under_25", "over"), ("under_25_goals", "over_under_25", "under"),
-                    ("over_35_goals", "over_under_35", "over"), ("under_35_goals", "over_under_35", "under"),
-                    ("btts_yes", "btts", "yes"), ("btts_no", "btts", "no"),
-                ):
-                    if odds.get(field) is not None:
-                        rows.append({"market": market, "outcome": outcome, "decimal_odds": odds[field], "bookmaker_slug": "consensus"})
-                return _consensus_rows(rows, "decimal_odds")
+            return _consensus_rows(payload, "opening_decimal_odds")
+        # Summary-only legacy snapshots do not contain a verifiable opening price.
         return {}
 
     for odds_file in DATA_ROOT.rglob(f"{event_id}.json.gz"):
