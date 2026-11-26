@@ -150,7 +150,7 @@ def read_gzip_json(path: Path):
 
 @lru_cache(maxsize=1)
 def historical_index() -> tuple[dict, dict]:
-    index, stats, seen_ids = {}, {"event_files": 0, "events_seen": 0, "odds_files": 0, "indexed": 0, "missing_closing": 0}, set()
+    index, stats, seen_ids = {}, {"event_files": 0, "events_seen": 0, "odds_files": 0, "indexed": 0, "missing_opening": 0}, set()
     if not DATA_ROOT.exists(): return index, stats
     for event_file in sorted(DATA_ROOT.rglob("events.json.gz")):
         events = read_gzip_json(event_file)
@@ -171,9 +171,9 @@ def historical_index() -> tuple[dict, dict]:
                 if row.get("bookmaker_slug") not in (None, "consensus"): continue
                 outcome = str(row.get("outcome", "")).upper()
                 if outcome not in ("HOME", "DRAW", "AWAY"): continue
-                key = price_key(row.get("closing_decimal_odds"))
+                key = price_key(row.get("opening_decimal_odds"))
                 if key is None:
-                    stats["missing_closing"] += 1
+                    stats["missing_opening"] += 1
                     continue
                 prices[outcome] = key
             if all(k in prices for k in ("HOME", "DRAW", "AWAY")):
@@ -414,10 +414,6 @@ def find_archived_fixtures(home_name: str, away_name: str) -> list[dict]:
 def get_archived_consensus_1x2(event_id: int | str) -> dict:
     """Read consensus odds from upcoming snapshots or historical odds rows."""
     snapshot = read_gzip_json(DATA_ROOT / "upcoming" / "odds" / f"{event_id}.json.gz")
-    if isinstance(snapshot, dict):
-        odds = snapshot.get("odds", snapshot)
-        if isinstance(odds, dict) and any(odds.get(k) is not None for k in ("home_win", "draw", "away_win")):
-            return {"home": odds.get("home_win"), "draw": odds.get("draw"), "away": odds.get("away_win")}
     for odds_file in DATA_ROOT.rglob(f"odds/{event_id}.json.gz"):
         rows = read_gzip_json(odds_file)
         if not isinstance(rows, list):
