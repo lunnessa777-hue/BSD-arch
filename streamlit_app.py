@@ -260,8 +260,6 @@ if "historical_results" in st.session_state:
                     selected_date_range = st.date_input(
                         "Maç tarihi aralığı",
                         value=(min(available_dates), max(available_dates)),
-                        min_value=min(available_dates),
-                        max_value=max(available_dates),
                         key="historical_date_filter",
                     )
                 else:
