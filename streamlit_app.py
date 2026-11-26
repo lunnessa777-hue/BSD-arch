@@ -478,16 +478,29 @@ with st.container(border=True):
         else:
             import pandas as pd
             display_df = pd.DataFrame(visible_rows)
-            if pinned_count:
-                pinned_flags = [row["_pinned"] for row in filtered_rows]
-                def highlight_pinned(row):
-                    if pinned_flags[row.name]:
-                        return ["background-color: #ff3b30; color: #000000; font-weight: 700"] * len(row)
-                    return [""] * len(row)
-                display_df = display_df.style.apply(highlight_pinned, axis=1)
-                st.dataframe(display_df, use_container_width=True, height=560)
-            else:
-                st.dataframe(display_df, use_container_width=True, hide_index=True, height=560)
+            import html
+            table_headers = "".join(
+                f'<th style="position:sticky;top:0;background:#f0f2f6;color:#111;padding:8px;text-align:left;white-space:nowrap;border-bottom:1px solid #bbb;">{html.escape(str(column))}</th>'
+                for column in display_df.columns
+            )
+            table_body_rows = []
+            for row_data, source_row in zip(visible_rows, filtered_rows):
+                row_style = (
+                    "background:#ff3b30;color:#000;font-weight:700;"
+                    if source_row["_pinned"] else "background:transparent;color:inherit;"
+                )
+                cells = "".join(
+                    f'<td style="padding:7px 8px;white-space:nowrap;border-bottom:1px solid #ddd;">{html.escape("" if value is None else str(value))}</td>'
+                    for value in row_data.values()
+                )
+                table_body_rows.append(f'<tr style="{row_style}">{cells}</tr>')
+            table_html = (
+                '<div style="overflow:auto;max-height:560px;width:100%;border:1px solid #ddd;">'
+                '<table style="border-collapse:collapse;width:max-content;min-width:100%;font-size:13px;">'
+                f'<thead><tr>{table_headers}</tr></thead><tbody>{"".join(table_body_rows)}</tbody>'
+                '</table></div>'
+            )
+            st.markdown(table_html, unsafe_allow_html=True)
             if visible_rows:
                 csv_data = pd.DataFrame(visible_rows).to_csv(index=False).encode("utf-8-sig")
                 st.download_button(
