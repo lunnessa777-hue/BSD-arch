@@ -140,7 +140,7 @@ def score_pair(event: dict, period: str) -> tuple[Any, Any]:
                     return h, a
             if isinstance(pair, str):
                 import re
-                found = re.fullmatch(r"\\s*(\\d+)\\s*[-:]\\s*(\\d+)\\s*", pair)
+                found = re.fullmatch(r"\s*(\d+)\s*[-:]\s*(\d+)\s*", pair)
                 if found:
                     return int(found.group(1)), int(found.group(2))
     return home, away
