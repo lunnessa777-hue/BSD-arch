@@ -316,8 +316,14 @@ def archive_upcoming(client: BSDClient, root: Path, horizon_days: int = 45, max_
         if event_id is None:
             continue
         try:
-            payload = client.get(f"events/{event_id}/odds/")
-            atomic_gzip_json(out / "odds" / f"{event_id}.json.gz", payload)
+            # The per-event summary exposes only a small fixed set. The odds
+            # feed returns every consensus market/selection available for the match.
+            rows = client.paginated("odds/", {
+                "event_id": event_id,
+                "bookmaker_slug": "consensus",
+                "is_live": "false",
+            })
+            atomic_gzip_json(out / "odds" / f"{event_id}.json.gz", rows)
             completed += 1
         except Exception as exc:
             failures.append({"event_id": event_id, "error": str(exc)})
