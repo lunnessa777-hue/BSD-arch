@@ -103,6 +103,48 @@ def get_value(obj: dict, *keys: str):
         if value is not None: return value
     return None
 
+def score_pair(event: dict, period: str) -> tuple[Any, Any]:
+    """Read a score pair without treating missing scores as 0-0."""
+    if period == "ht":
+        home_keys = ("half_time_home_score", "halftime_home_score", "home_half_time_score", "home_halftime_score", "half_time_home_goals", "ht_home_score")
+        away_keys = ("half_time_away_score", "halftime_away_score", "away_half_time_score", "away_halftime_score", "half_time_away_goals", "ht_away_score")
+        nested_keys = ("half_time", "halftime", "ht", "halfTime", "half_time_score", "halftime_score")
+        pair_keys = ("half_time_score", "halftime_score", "ht_score")
+    else:
+        home_keys = ("home_score", "home_goals", "full_time_home_score", "fulltime_home_score", "ft_home_score")
+        away_keys = ("away_score", "away_goals", "full_time_away_score", "fulltime_away_score", "ft_away_score")
+        nested_keys = ("full_time", "fulltime", "ft", "fullTime", "full_time_score", "fulltime_score")
+        pair_keys = ("full_time_score", "fulltime_score", "ft_score")
+
+    home, away = get_value(event, *home_keys), get_value(event, *away_keys)
+    if home is not None and away is not None:
+        return home, away
+
+    for container_key in ("score", "scores", "result", "results"):
+        container = event.get(container_key)
+        if not isinstance(container, dict):
+            continue
+        for key in nested_keys:
+            pair = container.get(key)
+            if isinstance(pair, dict):
+                h = get_value(pair, "home", "home_score", "home_goals")
+                a = get_value(pair, "away", "away_score", "away_goals")
+                if h is not None and a is not None:
+                    return h, a
+        for key in pair_keys:
+            pair = container.get(key)
+            if isinstance(pair, dict):
+                h = get_value(pair, "home", "home_score", "home_goals")
+                a = get_value(pair, "away", "away_score", "away_goals")
+                if h is not None and a is not None:
+                    return h, a
+            if isinstance(pair, str):
+                import re
+                found = re.fullmatch(r"\\s*(\\d+)\\s*[-:]\\s*(\\d+)\\s*", pair)
+                if found:
+                    return int(found.group(1)), int(found.group(2))
+    return home, away
+
 def norm_name(value: str) -> str:
     value = unicodedata.normalize("NFKD", value.casefold().strip())
     value = "".join(ch for ch in value if not unicodedata.combining(ch))
@@ -532,8 +574,10 @@ def historical_market_index() -> tuple[list[dict], dict]:
                 "date": get_value(event, "event_date", "date", "kickoff_at"),
                 "league": get_value(event, "league_name", "league"),
                 "home_team": home, "away_team": away,
-                "home_score": get_value(event, "home_score"),
-                "away_score": get_value(event, "away_score"),
+                "home_score": score_pair(event, "ft")[0],
+                "away_score": score_pair(event, "ft")[1],
+                "half_time_home_score": score_pair(event, "ht")[0],
+                "half_time_away_score": score_pair(event, "ht")[1],
                 "status": get_value(event, "status"),
                 "markets": prices,
             })
