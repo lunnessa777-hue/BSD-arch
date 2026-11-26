@@ -280,3 +280,26 @@ def archived_team_names() -> tuple[str, ...]:
                 if away:
                     names.add(away)
     return tuple(sorted(names, key=str.casefold))
+
+
+# Normalise Turkish dotless-i as well as accents/punctuation for team matching.
+def norm_name(value: str) -> str:
+    value = unicodedata.normalize("NFKD", str(value).casefold().strip())
+    value = value.replace("ı", "i")
+    value = "".join(ch for ch in value if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]+", "", value)
+
+
+def event_sides(event: dict) -> tuple[str, str]:
+    teams = event.get("teams") if isinstance(event.get("teams"), dict) else {}
+    home = get_value(event, "home_team", "home_team_name", "home", "home_name")
+    away = get_value(event, "away_team", "away_team_name", "away", "away_name")
+    if home is None:
+        home = get_value(teams, "home", "home_team")
+    if away is None:
+        away = get_value(teams, "away", "away_team")
+    if isinstance(home, dict):
+        home = get_value(home, "name", "short_name", "team_name")
+    if isinstance(away, dict):
+        away = get_value(away, "name", "short_name", "team_name")
+    return str(home or ""), str(away or "")
