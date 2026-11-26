@@ -106,8 +106,8 @@ def get_value(obj: dict, *keys: str):
 def score_pair(event: dict, period: str) -> tuple[Any, Any]:
     """Read a score pair without treating missing scores as 0-0."""
     if period == "ht":
-        home_keys = ("half_time_home_score", "halftime_home_score", "home_half_time_score", "home_halftime_score", "half_time_home_goals", "ht_home_score")
-        away_keys = ("half_time_away_score", "halftime_away_score", "away_half_time_score", "away_halftime_score", "half_time_away_goals", "ht_away_score")
+        home_keys = ("half_time_home_score", "halftime_home_score", "home_half_time_score", "home_halftime_score", "half_time_home_goals", "ht_home_score", "home_ht_score", "ht_home", "home_score_ht", "home_half_time")
+        away_keys = ("half_time_away_score", "halftime_away_score", "away_half_time_score", "away_halftime_score", "half_time_away_goals", "ht_away_score", "away_ht_score", "ht_away", "away_score_ht", "away_half_time")
         nested_keys = ("half_time", "halftime", "ht", "halfTime", "half_time_score", "halftime_score")
         pair_keys = ("half_time_score", "halftime_score", "ht_score")
     else:
@@ -120,7 +120,7 @@ def score_pair(event: dict, period: str) -> tuple[Any, Any]:
     if home is not None and away is not None:
         return home, away
 
-    for container_key in ("score", "scores", "result", "results"):
+    for container_key in ("score", "scores", "result", "results", "half_time", "halftime", "ht"):
         container = event.get(container_key)
         if not isinstance(container, dict):
             continue
