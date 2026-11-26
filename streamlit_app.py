@@ -116,9 +116,10 @@ if find_clicked:
     if len(home_name.strip()) < 2 or len(away_name.strip()) < 2:
         st.error("Ev sahibi ve deplasman takım adlarını gir.")
     else:
-        with st.spinner("BSD üzerinden yaklaşan maçlar aranıyor..."):
+        with st.spinner("BSD üzerinden önümüzdeki 45 günün fikstürü taranıyor..."):
             try:
                 st.session_state["fixtures"] = backend.find_fixtures(home_name.strip(), away_name.strip())
+                st.session_state["fixture_search_done"] = True
                 st.session_state.pop("selected_fixture_id", None)
                 st.session_state.pop("current_odds", None)
                 st.session_state.pop("historical_results", None)
@@ -126,6 +127,8 @@ if find_clicked:
                 st.error(str(exc))
 
 fixtures = st.session_state.get("fixtures", [])
+if st.session_state.get("fixture_search_done") and not fixtures:
+    st.warning("Bu iki takım arasında önümüzdeki 45 gün içinde eşleşen bir fikstür bulunamadı. Takım adlarını öneri listesinden seçerek tekrar dene.")
 if fixtures:
     st.markdown("#### 02 · Yaklaşan maç seçimi")
     options = {
