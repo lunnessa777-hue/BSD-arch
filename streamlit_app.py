@@ -33,48 +33,6 @@ os.environ["BSD_ARCHIVE_DIR"] = ARCHIVE_DIR
 import app as backend  # noqa: E402
 
 
-@st.cache_data(show_spinner=False)
-def cached_best_market_matches(matches):
-    """Cache each archive match's closest different historical odds match."""
-    results = {}
-    for match in matches:
-        event_id = match.get("event_id")
-        ranked, _ = backend.rank_historical_market_matches(
-            match.get("markets") or {},
-            exclude_event_id=event_id,
-        )
-        best = ranked[0] if ranked else None
-        if not best:
-            results[str(event_id)] = {
-                "En yüksek benzerlik": "—",
-                "En benzer maç": "—",
-                "Benzer maç İY": "—",
-                "Benzer maç MS": "—",
-                "Benzer maç HT/FT": "—",
-            }
-            continue
-
-        ht_h, ht_a = best.get("half_time_home_score"), best.get("half_time_away_score")
-        ft_h, ft_a = best.get("home_score"), best.get("away_score")
-
-        def result_code(home, away):
-            if home is None or away is None:
-                return None
-            return "1" if home > away else "2" if home < away else "X"
-
-        ht_code, ft_code = result_code(ht_h, ht_a), result_code(ft_h, ft_a)
-        results[str(event_id)] = {
-            "En yüksek benzerlik": f"%{best.get('similarity_pct', 0):.2f}",
-            "En benzer maç": (
-                f"{best.get('home_team') or '—'} – {best.get('away_team') or '—'} "
-                f"({best.get('date') or '—'})"
-            ),
-            "Benzer maç İY": f"{ht_h}–{ht_a}" if ht_h is not None and ht_a is not None else "—",
-            "Benzer maç MS": f"{ft_h}–{ft_a}" if ft_h is not None and ft_a is not None else "—",
-            "Benzer maç HT/FT": f"{ht_code}/{ft_code}" if ht_code and ft_code else "—",
-        }
-    return results
-
 st.markdown("""
 <style>
 :root { color-scheme: light; }
@@ -439,16 +397,13 @@ with st.container(border=True):
                 "MS Skoru": ft_score,
                 "HT/FT": f"{ht_result}/{ft_result}" if ht_result and ft_result else "—",
                 "_match_date": match_date(match.get("date")),
-                "_event_id": match.get("event_id"),
             }
             for identity, price_row in match.get("markets", {}).items():
                 row[market_labels[identity]] = round(float(price_row["price"]), 3)
             base_rows.append(row)
 
-        # Exclude each row's own event and cache the best comparable match.
-        similarity_by_event = cached_best_market_matches(market_matches)
-        for row in base_rows:
-            row.update(similarity_by_event.get(str(row.get("_event_id")), {}))
+        # Per-row all-history similarity is intentionally not calculated at page load;
+        # that all-vs-all operation can block large archives.
 
         home_options = sorted({r["Ev sahibi"] for r in base_rows if r["Ev sahibi"] != "—"}, key=str.casefold)
         away_options = sorted({r["Deplasman"] for r in base_rows if r["Deplasman"] != "—"}, key=str.casefold)
