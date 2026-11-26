@@ -581,7 +581,10 @@ def historical_market_index() -> tuple[list[dict], dict]:
     return matches, stats
 
 
-def rank_historical_market_matches(current_markets: dict[str, dict]) -> tuple[list[dict], dict]:
+def rank_historical_market_matches(
+    current_markets: dict[str, dict],
+    exclude_event_id: int | str | None = None,
+) -> tuple[list[dict], dict]:
     """Rank historical matches by mean per-selection price similarity.
 
     A missing historical selection scores zero. For a matched selection,
@@ -595,6 +598,8 @@ def rank_historical_market_matches(current_markets: dict[str, dict]) -> tuple[li
     ranked = []
     total = len(current_markets)
     for item in history:
+        if exclude_event_id is not None and str(item.get("event_id")) == str(exclude_event_id):
+            continue
         old = item["markets"]
         scores = []
         matched = 0
