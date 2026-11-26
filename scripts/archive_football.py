@@ -286,6 +286,7 @@ def main():
     }, ensure_ascii=False))
     if failures:
         raise SystemExit(1)
+    archive_upcoming(client, root)
 
 
 def archive_upcoming(client: BSDClient, root: Path, horizon_days: int = 45, max_events: int = 500):
