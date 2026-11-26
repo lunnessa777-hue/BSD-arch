@@ -219,3 +219,64 @@ def health():
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "8000")), debug=False)
+
+
+# Robust fixture lookup: BSD's team_name filter is fuzzy, so the two result
+# sets must be unioned rather than intersected. The detail endpoint is the
+# authority for home/away orientation.
+def find_fixtures(home_name: str, away_name: str) -> list[dict]:
+    wanted_home, wanted_away = norm_name(home_name), norm_name(away_name)
+    if not wanted_home or not wanted_away:
+        return []
+    by_id: dict[str, dict] = {}
+    for team_query in (home_name, away_name):
+        rows = paginated("events/", {"team_name": team_query, "status": "upcoming"})
+        for event in rows:
+            event_id = get_value(event, "id", "event_id")
+            if event_id is not None:
+                by_id.setdefault(str(event_id), event)
+
+    matches = []
+    for event_id, summary in by_id.items():
+        try:
+            detail = api_get(f"events/{event_id}/")
+        except BSDAPIError:
+            # A stale list row should not prevent other fixtures from being found.
+            detail = summary
+        if isinstance(detail, dict) and isinstance(detail.get("event"), dict):
+            detail = detail["event"]
+        if not isinstance(detail, dict):
+            detail = summary
+        home, away = event_sides(detail)
+        if not home or not away:
+            home, away = event_sides(summary)
+        if norm_name(home) != wanted_home or norm_name(away) != wanted_away:
+            continue
+        matches.append({
+            "id": get_value(detail, "id", "event_id") or get_value(summary, "id", "event_id"),
+            "home_team": home,
+            "away_team": away,
+            "date": get_value(detail, "event_date", "date", "kickoff_at") or get_value(summary, "event_date", "date", "kickoff_at"),
+            "league": get_value(detail, "league_name", "league") or get_value(summary, "league_name", "league"),
+            "status": get_value(detail, "status") or get_value(summary, "status"),
+        })
+    return sorted(matches, key=lambda x: str(x.get("date") or ""))
+
+
+@lru_cache(maxsize=1)
+def archived_team_names() -> tuple[str, ...]:
+    names = set()
+    if not DATA_ROOT.exists():
+        return ()
+    for event_file in DATA_ROOT.rglob("events.json.gz"):
+        events = read_gzip_json(event_file)
+        if not isinstance(events, list):
+            continue
+        for event in events:
+            if isinstance(event, dict):
+                home, away = event_sides(event)
+                if home:
+                    names.add(home)
+                if away:
+                    names.add(away)
+    return tuple(sorted(names, key=str.casefold))
