@@ -303,3 +303,68 @@ def event_sides(event: dict) -> tuple[str, str]:
     if isinstance(away, dict):
         away = get_value(away, "name", "short_name", "team_name")
     return str(home or ""), str(away or "")
+
+
+# Bounded fixture search: constrain the horizon, cap pagination, and avoid
+# one detail request per candidate when the list response already has teams.
+from datetime import datetime, timezone
+
+def find_fixtures(home_name: str, away_name: str) -> list[dict]:
+    wanted_home, wanted_away = norm_name(home_name), norm_name(away_name)
+    if not wanted_home or not wanted_away:
+        return []
+
+    today = datetime.now(timezone.utc).date()
+    date_params = {
+        "date_from": today.isoformat(),
+        "date_to": (today + timedelta(days=45)).isoformat(),
+    }
+    candidates: dict[str, dict] = {}
+    for team_query in (home_name, away_name):
+        offset = 0
+        for _page in range(3):  # hard ceiling: 600 rows per team query
+            payload = api_get("events/", {
+                **date_params, "team_name": team_query, "status": "upcoming",
+                "limit": PAGE_SIZE, "offset": offset,
+            })
+            batch = rows_from(payload)
+            for event in batch:
+                event_id = get_value(event, "id", "event_id")
+                if event_id is not None:
+                    candidates.setdefault(str(event_id), event)
+            if len(batch) < PAGE_SIZE:
+                break
+            offset += len(batch)
+
+    matches, detail_lookups = [], 0
+    for event_id, summary in candidates.items():
+        home, away = event_sides(summary)
+        # List rows normally include both teams; only fetch details when absent.
+        if not home or not away:
+            if detail_lookups >= 30:
+                continue
+            detail_lookups += 1
+            try:
+                detail = api_get(f"events/{event_id}/")
+            except BSDAPIError:
+                continue
+            if isinstance(detail, dict) and isinstance(detail.get("event"), dict):
+                detail = detail["event"]
+            if isinstance(detail, dict):
+                home, away = event_sides(detail)
+                if not home or not away:
+                    continue
+                summary = detail
+
+        if norm_name(home) != wanted_home or norm_name(away) != wanted_away:
+            continue
+        matches.append({
+            "id": get_value(summary, "id", "event_id") or event_id,
+            "home_team": home,
+            "away_team": away,
+            "date": get_value(summary, "event_date", "date", "kickoff_at"),
+            "league": get_value(summary, "league_name", "league"),
+            "status": get_value(summary, "status"),
+        })
+
+    return sorted(matches, key=lambda x: str(x.get("date") or ""))
