@@ -155,7 +155,7 @@ if find_clicked:
     if len(home_name.strip()) < 2 or len(away_name.strip()) < 2:
         st.error("Ev sahibi ve deplasman takım adlarını gir.")
     else:
-        with st.spinner("GitHub arşivindeki yaklaşan maçlar aranıyor..."):
+        with st.spinner("GitHub arşivindeki yaklaşan ve geçmiş maçlar aranıyor..."):
             try:
                 st.session_state["fixtures"] = backend.find_archived_fixtures(home_name.strip(), away_name.strip())
                 st.session_state["fixture_search_done"] = True
@@ -179,7 +179,7 @@ if st.session_state.get("fixture_search_done") and not fixtures:
         if manifest.get("events_truncated_by_cap"):
             st.info(f"Not: API toplam {manifest.get('events_total_from_api', count):,} maç döndürdü; güvenlik sınırı nedeniyle yalnızca ilk {count:,} maç arşivlendi.")
 if fixtures:
-    st.markdown("#### 02 · Yaklaşan maç seçimi")
+    st.markdown("#### 02 · Arşivde bulunan maç")
     options = {
         f"{item['home_team']} – {item['away_team']}  |  {item.get('date') or 'Tarih belirtilmemiş'}  |  {item.get('league') or 'Lig belirtilmemiş'}  |  ID: {item['id']}": item
         for item in fixtures
@@ -204,12 +204,12 @@ if current_odds and selected_fixture:
     with st.container(border=True):
         st.markdown("#### 03 · Consensus 1X2 oranları")
         st.write(f"**{selected_fixture['home_team']} – {selected_fixture['away_team']}**")
-        st.caption(f"{selected_fixture.get('date') or ''} · {selected_fixture.get('league') or ''}")
+        st.caption(f"{selected_fixture.get('date') or ''} · {selected_fixture.get('league') or ''} · {'Geçmiş arşiv' if selected_fixture.get('archive_type') == 'historical' else 'Yaklaşan maç arşivi'}")
         c1, c2, c3 = st.columns(3)
         c1.metric("1 · HOME", current_odds.get("home") or "—")
         c2.metric("X · DRAW", current_odds.get("draw") or "—")
         c3.metric("2 · AWAY", current_odds.get("away") or "—")
-        st.caption("Tarihsel arama kapanış consensus fiyatlarıyla yapılır. Oranlar iki ondalık basamağa yuvarlanarak birebir karşılaştırılır.")
+        st.caption("Geçmiş maçlarda arşivlenmiş kapanış consensus oranları; yaklaşan maçlarda arşivlenmiş güncel consensus oranları kullanılır.")
         if st.button("AYNI ORANLARI ARŞİVDE ARA  →", type="primary", use_container_width=True):
             prices = [backend.price_key(current_odds.get(k)) for k in ("home", "draw", "away")]
             if any(x is None for x in prices):
