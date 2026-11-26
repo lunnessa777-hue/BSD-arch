@@ -484,16 +484,12 @@ with st.container(border=True):
                 for column in display_df.columns
             )
             table_body_rows = []
-            for row_data, source_row in zip(visible_rows, filtered_rows):
-                row_style = (
-                    "background:#ff3b30;color:#000;font-weight:700;"
-                    if source_row["_pinned"] else "background:transparent;color:inherit;"
-                )
+            for row_data in visible_rows:
                 cells = "".join(
                     f'<td style="padding:7px 8px;white-space:nowrap;border-bottom:1px solid #ddd;">{html.escape("" if value is None else str(value))}</td>'
                     for value in row_data.values()
                 )
-                table_body_rows.append(f'<tr style="{row_style}">{cells}</tr>')
+                table_body_rows.append(f'<tr>{cells}</tr>')
             table_html = (
                 '<div style="overflow:auto;max-height:560px;width:100%;border:1px solid #ddd;">'
                 '<table style="border-collapse:collapse;width:max-content;min-width:100%;font-size:13px;">'
