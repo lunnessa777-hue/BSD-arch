@@ -116,9 +116,9 @@ if find_clicked:
     if len(home_name.strip()) < 2 or len(away_name.strip()) < 2:
         st.error("Ev sahibi ve deplasman takım adlarını gir.")
     else:
-        with st.spinner("BSD üzerinden önümüzdeki 45 günün fikstürü taranıyor..."):
+        with st.spinner("GitHub arşivindeki yaklaşan maçlar aranıyor..."):
             try:
-                st.session_state["fixtures"] = backend.find_fixtures(home_name.strip(), away_name.strip())
+                st.session_state["fixtures"] = backend.find_archived_fixtures(home_name.strip(), away_name.strip())
                 st.session_state["fixture_search_done"] = True
                 st.session_state.pop("selected_fixture_id", None)
                 st.session_state.pop("current_odds", None)
@@ -128,7 +128,7 @@ if find_clicked:
 
 fixtures = st.session_state.get("fixtures", [])
 if st.session_state.get("fixture_search_done") and not fixtures:
-    st.warning("Bu iki takım arasında önümüzdeki 45 gün içinde eşleşen bir fikstür bulunamadı. Takım adlarını öneri listesinden seçerek tekrar dene.")
+    st.warning("GitHub arşivinde bu iki takım için yaklaşan maç bulunamadı. Yaklaşan maç verisinin Actions tarafından güncellenmiş olması gerekir.")
 if fixtures:
     st.markdown("#### 02 · Yaklaşan maç seçimi")
     options = {
@@ -139,9 +139,9 @@ if fixtures:
     selected_label = st.selectbox("Bulunan karşılaşmalar", labels)
     selected = options[selected_label]
     if st.button("MAÇI SEÇ VE ORANLARI GETİR", type="primary"):
-        with st.spinner("Güncel pre-match consensus oranları alınıyor..."):
+        with st.spinner("GitHub arşivindeki consensus oranları okunuyor..."):
             try:
-                odds = backend.get_consensus_1x2(selected["id"])
+                odds = backend.get_archived_consensus_1x2(selected["id"])
                 st.session_state["selected_fixture_id"] = selected["id"]
                 st.session_state["selected_fixture"] = selected
                 st.session_state["current_odds"] = odds
