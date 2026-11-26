@@ -127,7 +127,7 @@ with st.sidebar:
 
 st.markdown("### MATCH RESEARCH / ODDS COMPARISON")
 st.title("Historical Match Finder")
-st.caption("Bir maçı seç, mevcut tüm consensus pazarlarını geçmiş maçların kapanış oranlarıyla karşılaştır ve benzerlik yüzdesine göre sırala.")
+st.caption("Bir maçı seç, mevcut tüm consensus pazarlarını geçmiş maçların açılış oranlarıyla karşılaştır ve benzerlik yüzdesine göre sırala.")
 
 with st.container(border=True):
     st.markdown("#### 01 · Karşılaştırılacak maç")
@@ -204,7 +204,7 @@ if current_markets is not None and selected_fixture:
     with st.container(border=True):
         st.markdown("#### 03 · Maçın mevcut pazarları")
         st.write(f"**{selected_fixture['home_team']} – {selected_fixture['away_team']}**")
-        st.caption(f"{selected_fixture.get('date') or ''} · {selected_fixture.get('league') or ''} · {'Geçmiş arşiv / kapanış oranları' if selected_fixture.get('archive_type') == 'historical' else 'Yaklaşan maç arşivi / güncel oranlar'}")
+        st.caption(f"{selected_fixture.get('date') or ''} · {selected_fixture.get('league') or ''} · {'Geçmiş arşiv / açılış oranları' if selected_fixture.get('archive_type') == 'historical' else 'Yaklaşan maç arşivi / güncel oranlar'}")
         current_rows = []
         for item in current_markets.values():
             current_rows.append({
@@ -221,7 +221,7 @@ if current_markets is not None and selected_fixture:
         else:
             st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
         if st.button("TÜM PAZARLARLA GEÇMİŞ MAÇLARI KARŞILAŞTIR  →", type="primary", use_container_width=True, disabled=not bool(current_markets)):
-            with st.spinner("Tüm pazarlar tarihsel kapanış oranlarıyla karşılaştırılıyor..."):
+            with st.spinner("Tüm pazarlar tarihsel açılış oranlarıyla karşılaştırılıyor..."):
                 ranked, stats = backend.rank_historical_market_matches(current_markets)
                 st.session_state["historical_results"] = ranked
                 st.session_state["historical_stats"] = stats
@@ -260,7 +260,7 @@ if "historical_results" in st.session_state:
         st.caption(
             f"Arşiv taraması: {stats.get('events_seen', 0):,} maç · "
             f"İndekse alınan: {stats.get('indexed', 0):,} maç · "
-            f"Toplam kapanış pazar seçimi: {stats.get('market_selections', 0):,}. "
+            f"Toplam açılış pazar seçimi: {stats.get('market_selections', 0):,}. "
             "Benzerlik; eşleşen seçimlerin oran farkı ve bulunmayan pazarların sıfır katkısı üzerinden hesaplanır."
         )
 
