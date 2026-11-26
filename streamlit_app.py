@@ -393,13 +393,39 @@ with st.container(border=True):
         with date_col2:
             date_to = st.date_input("Bitiş tarihi", value=max(date_values) if date_values else date.today(), key="market_table_date_to")
         with date_col3:
-            chosen_odds_column = st.selectbox("Oran filtresi uygulanacak sütun", ["Filtre yok"] + odds_columns, key="market_table_odds_column")
+            selected_odds_filters = st.multiselect(
+                "Filtrelenecek oran sütunları",
+                odds_columns,
+                default=[],
+                key="market_table_odds_columns",
+                help="Birden fazla pazar seçebilirsin. Seçtiğin her sütun için ayrı minimum ve maksimum oran belirlenir.",
+            )
 
-        range_col1, range_col2 = st.columns(2)
-        with range_col1:
-            odds_min = st.number_input("Minimum oran", min_value=1.001, value=1.001, step=0.05, key="market_table_odds_min")
-        with range_col2:
-            odds_max = st.number_input("Maksimum oran", min_value=1.001, value=100.0, step=0.5, key="market_table_odds_max")
+        odds_ranges = {}
+        if selected_odds_filters:
+            with st.expander(f"Seçilen {len(selected_odds_filters)} oran sütununun filtrelerini ayarla", expanded=True):
+                st.caption("Bir maçın sonuçlarda kalması için seçtiğin her oran sütununun belirlediğin aralıkta değer taşıması gerekir. O sütunda oranı olmayan maçlar elenir.")
+                for filter_index, odds_column in enumerate(selected_odds_filters):
+                    st.markdown(f"**{odds_column}**")
+                    min_col, max_col = st.columns(2)
+                    safe_key = str(abs(hash(odds_column)))
+                    with min_col:
+                        lower = st.number_input(
+                            "Minimum oran",
+                            min_value=1.001,
+                            value=1.001,
+                            step=0.05,
+                            key=f"market_odds_min_{safe_key}",
+                        )
+                    with max_col:
+                        upper = st.number_input(
+                            "Maksimum oran",
+                            min_value=1.001,
+                            value=100.0,
+                            step=0.5,
+                            key=f"market_odds_max_{safe_key}",
+                        )
+                    odds_ranges[odds_column] = (lower, upper)
 
         filtered_rows = []
         for row in base_rows:
@@ -412,15 +438,23 @@ with st.container(border=True):
             match_day = row["_match_date"]
             if match_day and (match_day < date_from or match_day > date_to):
                 continue
-            if chosen_odds_column != "Filtre yok":
-                price = row.get(chosen_odds_column)
-                if price is None or price < odds_min or price > odds_max:
-                    continue
-            filtered_rows.append({k: v for k, v in row.items() if not k.startswith("_")})
+            invalid_range = False
+            for odds_column, (lower, upper) in odds_ranges.items():
+                if upper < lower:
+                    invalid_range = True
+                    break
+                price = row.get(odds_column)
+                if price is None or price < lower or price > upper:
+                    break
+            else:
+                filtered_rows.append({k: v for k, v in row.items() if not k.startswith("_")})
+                continue
+            if invalid_range:
+                continue
 
         st.caption(f"Filtre sonucu: {len(filtered_rows):,} / {len(base_rows):,} maç · {len(odds_columns):,} farklı pazar seçimi sütunu")
-        if odds_max < odds_min:
-            st.warning("Maksimum oran minimum orandan küçük olamaz.")
+        if any(upper < lower for lower, upper in odds_ranges.values()):
+            st.warning("Bir veya daha fazla oran sütununda maksimum oran minimum orandan küçük olamaz.")
         else:
             st.dataframe(filtered_rows, use_container_width=True, hide_index=True, height=560)
             if filtered_rows:
