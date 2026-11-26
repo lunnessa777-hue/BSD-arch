@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hmac
 import os
+from pathlib import Path
 from datetime import datetime
 
 import streamlit as st
@@ -40,8 +41,10 @@ st.markdown("""
 [data-testid="stSidebar"] { background: #14243a; border-right: 1px solid #263b55; }
 [data-testid="stSidebar"] * { color: #f4f7fb !important; }
 [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
-[data-testid="stSidebar"] .stCaption { color: #c5d2e2 !important; }
-h1,h2,h3,h4,p,label,[data-testid="stMarkdownContainer"] { color: #17263b; }
+[data-testid="stSidebar"] .stCaption { color: #d2dce8 !important; }
+.stApp, .stApp p, .stApp label, .stApp li,
+.stApp [data-testid="stMarkdownContainer"], .stApp [data-testid="stMarkdownContainer"] * { color: #17263b; }
+h1,h2,h3,h4 { color: #14243a !important; }
 h1 { font-weight: 750; letter-spacing: -.035em; }
 h2,h3,h4 { font-weight: 700; }
 .stCaption, [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] * { color: #52647a !important; }
@@ -71,7 +74,13 @@ div[data-testid="stMetricValue"], div[data-testid="stMetricValue"] * { color: #0
 .stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"] {
   background: #087f70 !important; color: #ffffff !important; border-color: #087f70 !important;
 }
-.stButton > button:hover, .stFormSubmitButton > button:hover { border-color: #087f70; color: #075f55; }
+.stButton > button:hover, .stFormSubmitButton > button:hover { border-color: #087f70 !important; color: #075f55 !important; }
+[data-testid="stSidebar"] .stButton > button { background: #ffffff !important; color: #14243a !important; border-color: #d3dce7 !important; }
+[data-testid="stSidebar"] .stButton > button:hover { background: #e5f5f0 !important; color: #075f55 !important; }
+[data-testid="stSelectbox"] [data-baseweb="select"] *,
+[data-testid="stMultiSelect"] [data-baseweb="select"] * { color: #17263b !important; }
+[data-testid="stAlert"] p, [data-testid="stAlert"] div { color: #17263b !important; }
+[data-testid="stDataFrame"] *, [data-testid="stTable"] * { color: #17263b; }
 [data-testid="stDataFrame"], [data-testid="stTable"] { border: 1px solid #d3dce7; border-radius: 8px; overflow: hidden; }
 [data-testid="stAlert"] { border-radius: 9px; }
 hr { border-color: #d3dce7 !important; }
@@ -158,7 +167,17 @@ if find_clicked:
 
 fixtures = st.session_state.get("fixtures", [])
 if st.session_state.get("fixture_search_done") and not fixtures:
-    st.warning("GitHub arşivinde bu iki takım için yaklaşan maç bulunamadı. Yaklaşan maç verisinin Actions tarafından güncellenmiş olması gerekir.")
+    upcoming_file = backend.DATA_ROOT / "upcoming" / "events.json.gz"
+    if not upcoming_file.exists():
+        st.error("Yaklaşan maç arşivi henüz oluşturulmamış. GitHub Actions içindeki ‘Football archive’ iş akışını bir kez çalıştırıp tamamlanmasını bekleyin; ardından uygulamayı yeniden yükleyin.")
+    else:
+        snapshot = backend.read_gzip_json(upcoming_file)
+        manifest = backend.read_gzip_json(backend.DATA_ROOT / "upcoming" / "manifest.json.gz") or {}
+        count = len(snapshot) if isinstance(snapshot, list) else 0
+        updated = manifest.get("retrieved_at_utc", "tarih bilgisi yok")
+        st.warning(f"Arşiv dosyası mevcut ({count:,} yaklaşan maç; son güncelleme: {updated}), ancak bu ev sahibi–deplasman eşleşmesi bulunamadı. Takım adlarını ve ev/deplasman sırasını kontrol et.")
+        if manifest.get("events_truncated_by_cap"):
+            st.info(f"Not: API toplam {manifest.get('events_total_from_api', count):,} maç döndürdü; güvenlik sınırı nedeniyle yalnızca ilk {count:,} maç arşivlendi.")
 if fixtures:
     st.markdown("#### 02 · Yaklaşan maç seçimi")
     options = {
