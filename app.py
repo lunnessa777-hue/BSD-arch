@@ -368,3 +368,42 @@ def find_fixtures(home_name: str, away_name: str) -> list[dict]:
         })
 
     return sorted(matches, key=lambda x: str(x.get("date") or ""))
+
+
+def find_archived_fixtures(home_name: str, away_name: str) -> list[dict]:
+    """Search only the checked-out GitHub archive; performs no network requests."""
+    path = DATA_ROOT / "upcoming" / "events.json.gz"
+    events = read_gzip_json(path)
+    if not isinstance(events, list):
+        return []
+    wanted_home, wanted_away = norm_name(home_name), norm_name(away_name)
+    found = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        home, away = event_sides(event)
+        if norm_name(home) != wanted_home or norm_name(away) != wanted_away:
+            continue
+        event_id = get_value(event, "id", "event_id")
+        if event_id is None:
+            continue
+        found.append({
+            "id": event_id, "home_team": home, "away_team": away,
+            "date": get_value(event, "event_date", "date", "kickoff_at"),
+            "league": get_value(event, "league_name", "league"),
+            "status": get_value(event, "status"),
+        })
+    return sorted(found, key=lambda item: str(item.get("date") or ""))
+
+
+def get_archived_consensus_1x2(event_id: int | str) -> dict:
+    path = DATA_ROOT / "upcoming" / "odds" / f"{event_id}.json.gz"
+    payload = read_gzip_json(path)
+    if not isinstance(payload, dict):
+        return {"home": None, "draw": None, "away": None}
+    odds = payload.get("odds", payload)
+    return {
+        "home": odds.get("home_win"),
+        "draw": odds.get("draw"),
+        "away": odds.get("away_win"),
+    }
