@@ -1,6 +1,6 @@
 # BSD Analytics — Historical Match Finder
 
-Private football research application for comparing all available BSD consensus odds markets against archived historical closing prices.
+Private football research application for comparing all available BSD consensus odds markets against archived historical opening prices.
 
 ## Current workflow
 
@@ -14,7 +14,7 @@ Private football research application for comparing all available BSD consensus 
 
 Each current market selection is matched to the identical historical selection (market + period + line + outcome + push rule). A matched selection receives:
 
-`100 × (1 − |current price − historical closing price| / max(current price, historical closing price))`
+`100 × (1 − |current price − historical opening price| / max(current price, historical opening price))`
 
 The match score is the arithmetic mean across **all selections available for the selected fixture**. A missing historical selection contributes zero, so a match with broad market coverage ranks above a match that happens to match only a few odds. Results are sorted by similarity, then by number of matched selections.
 
@@ -24,7 +24,7 @@ This is a descriptive price-distance score, not a probability that the same resu
 
 The application uses all consensus market rows exposed by the BSD odds feed for the selected fixture. Availability varies by match and competition. BSD currently prices match result, total goals, BTTS, double chance, draw no bet, Asian handicap, total corners, clean sheet and win-to-nil, including supported half-time/second-half variants. Markets that BSD does not price (for example cards, correct score, goalscorers and some combination/team-total markets) cannot be compared.
 
-The free BSD plan returns consensus prices, not bookmaker-specific odds. Historical comparisons use `closing_decimal_odds`; upcoming fixture comparisons use the archived pre-match `decimal_odds`. The application does not reconstruct historical live price movements.
+The free BSD plan returns consensus prices, not bookmaker-specific odds. Historical comparisons use `opening_decimal_odds`; upcoming fixture comparisons use `opening_decimal_odds`. The application does not reconstruct historical live price movements.
 
 ## Run locally
 
@@ -57,4 +57,4 @@ Historical chunks: `data/football/<range>/events.json.gz` and `odds/<event_id>.j
 
 Upcoming snapshot: `data/football/upcoming/events.json.gz` and `odds/<event_id>.json.gz`.
 
-The archive workflow now fetches the complete available consensus odds feed for each upcoming fixture, rather than only the small fixed event-odds summary.
+The archive workflow fetches the complete available consensus odds feed for each upcoming fixture, including `opening_decimal_odds`.
