@@ -118,7 +118,7 @@ with st.sidebar:
     st.divider()
     st.markdown("**WORKSPACE**")
     st.markdown("⌕ Historical Match Finder")
-    st.markdown("▦ Archive Explorer · Yakında")
+    st.markdown("▦ Multi-market Similarity")
     st.divider()
     st.caption("PRIVATE DATA WORKSPACE")
     if st.button("ÇIKIŞ", use_container_width=True):
@@ -175,7 +175,7 @@ if st.session_state.get("fixture_search_done") and not fixtures:
         manifest = backend.read_gzip_json(backend.DATA_ROOT / "upcoming" / "manifest.json.gz") or {}
         count = len(snapshot) if isinstance(snapshot, list) else 0
         updated = manifest.get("retrieved_at_utc", "tarih bilgisi yok")
-        st.warning(f"Arşiv dosyası mevcut ({count:,} yaklaşan maç; son güncelleme: {updated}), ancak bu ev sahibi–deplasman eşleşmesi bulunamadı. Takım adlarını ve ev/deplasman sırasını kontrol et.")
+        st.warning(f"Yaklaşan arşivde {count:,} maç var (son güncelleme: {updated}); ancak eşleşme hem yaklaşan hem geçmiş maç arşivinde bulunamadı. Geçmiş arşiv kapsamı 28 Ekim 2026 tarihinden başlar.")
         if manifest.get("events_truncated_by_cap"):
             st.info(f"Not: API toplam {manifest.get('events_total_from_api', count):,} maç döndürdü; güvenlik sınırı nedeniyle yalnızca ilk {count:,} maç arşivlendi.")
 if fixtures:
