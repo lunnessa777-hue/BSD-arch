@@ -304,8 +304,52 @@ if "historical_results" in st.session_state:
         m2.metric("Karşılaştırılan seçim", searched_count)
         m3.metric("İndekslenen geçmiş maç", f"{stats.get('indexed', 0):,}")
         if matches:
+            # Restore the historical-results home-team and date-range filters.
+            home_teams = sorted({
+                str(item.get("home_team")).strip()
+                for item in matches
+                if item.get("home_team")
+            }, key=str.casefold)
+            home_filter = st.selectbox(
+                "Ev sahibi filtresi",
+                ["Tüm ev sahipleri"] + home_teams,
+                key="historical_results_home_filter",
+            )
+
+            match_dates = [
+                match_date(item.get("date"))
+                for item in matches
+                if match_date(item.get("date")) is not None
+            ]
+            date_range = st.date_input(
+                "Maç tarihi aralığı",
+                value=(
+                    min(match_dates) if match_dates else date.today(),
+                    max(match_dates) if match_dates else date.today(),
+                ),
+                key="historical_results_date_range",
+            )
+            if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
+                filter_start, filter_end = date_range
+            elif isinstance(date_range, (tuple, list)) and len(date_range) == 1:
+                filter_start = filter_end = date_range[0]
+            else:
+                filter_start = filter_end = date_range
+
+            filtered_matches = []
+            for item in matches:
+                if home_filter != "Tüm ev sahipleri" and str(item.get("home_team") or "").strip() != home_filter:
+                    continue
+                item_date = match_date(item.get("date"))
+                if item_date is not None and (item_date < filter_start or item_date > filter_end):
+                    continue
+                if item_date is None and match_dates:
+                    continue
+                filtered_matches.append(item)
+
+            st.caption(f"Filtre sonucu: {len(filtered_matches)} / {len(matches)} maç")
             table_rows = []
-            for rank, item in enumerate(matches, start=1):
+            for rank, item in enumerate(filtered_matches, start=1):
                 table_rows.append({
                     "Sıra": rank,
                     "Benzerlik": f"{item['similarity_pct']:.1f}%",
