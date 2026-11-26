@@ -205,7 +205,7 @@ def historical_matches():
     if any(v is None for v in values): return jsonify({"error": "Üç geçerli 1X2 oranı gerekli."}), 400
     index, stats = historical_index()
     matches = index.get(tuple(values), [])
-    return jsonify({"matches": matches, "count": len(matches), "odds": {"home": float(values[0]), "draw": float(values[1]), "away": float(values[2])}, "index_stats": stats, "matching": "exact", "historical_price_basis": "closing consensus 1X2"})
+    return jsonify({"matches": matches, "count": len(matches), "odds": {"home": float(values[0]), "draw": float(values[1]), "away": float(values[2])}, "index_stats": stats, "matching": "exact", "historical_price_basis": "opening consensus 1X2"})
 
 @app.post("/api/rebuild-index")
 def rebuild_index():
@@ -430,7 +430,7 @@ def get_archived_consensus_1x2(event_id: int | str) -> dict:
                 continue
             outcome = str(row.get("outcome", "")).upper()
             if outcome in ("HOME", "DRAW", "AWAY"):
-                value = row.get("closing_decimal_odds") or row.get("decimal_odds")
+                value = row.get("opening_decimal_odds")
                 if value is not None:
                     prices[outcome] = value
         if all(k in prices for k in ("HOME", "DRAW", "AWAY")):
@@ -514,13 +514,13 @@ def get_archived_market_odds(event_id: int | str, archive_type: str = "upcoming"
         if odds_file.parent.name != "odds":
             continue
         rows = read_gzip_json(odds_file)
-        return _consensus_rows(rows, "closing_decimal_odds")
+        return _consensus_rows(rows, "opening_decimal_odds")
     return {}
 
 
 @lru_cache(maxsize=1)
 def historical_market_index() -> tuple[list[dict], dict]:
-    """Index finished archive matches with their available closing consensus markets."""
+    """Index archived matches with their available opening consensus markets."""
     matches, stats, seen = [], {"event_files": 0, "events_seen": 0, "indexed": 0, "market_selections": 0}, set()
     if not DATA_ROOT.exists():
         return matches, stats
@@ -542,7 +542,7 @@ def historical_market_index() -> tuple[list[dict], dict]:
             stats["events_seen"] += 1
             odds_path = odds_dir / f"{event_id}.json.gz"
             rows = read_gzip_json(odds_path)
-            prices = _consensus_rows(rows, "closing_decimal_odds")
+            prices = _consensus_rows(rows, "opening_decimal_odds")
             if not prices:
                 continue
             home, away = event_sides(event)
