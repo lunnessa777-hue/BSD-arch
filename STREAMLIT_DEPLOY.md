@@ -11,7 +11,6 @@ The Streamlit entry point is `streamlit_app.py`. The existing Flask prototype re
 5. In the app's **Settings → Secrets**, add the values below. Do not commit real secrets to GitHub.
 
 ```toml
-BSD_API_KEY = "your-BSD-token"
 BSD_APP_PASSWORD = "choose-a-long-unique-password"
 BSD_ARCHIVE_DIR = "data/football"
 ```
@@ -24,7 +23,6 @@ BSD_ARCHIVE_DIR = "data/football"
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-export BSD_API_KEY="your-BSD-token"
 export BSD_APP_PASSWORD="choose-a-long-unique-password"
 streamlit run streamlit_app.py
 ```
@@ -35,7 +33,6 @@ PowerShell:
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-$env:BSD_API_KEY="your-BSD-token"
 $env:BSD_APP_PASSWORD="choose-a-long-unique-password"
 streamlit run streamlit_app.py
 ```
@@ -56,4 +53,4 @@ This is the Streamlit port of the current 1X2 prototype, not the completed all-m
 - Streamlit secrets are server-side; the browser UI does not display the API token.
 - The password gate is a basic shared-password control, not a full identity provider. Use platform access controls and HTTPS for internet deployment.
 - Keep the repository private and comply with the BSD API licence. Confirm that your Streamlit deployment's data handling and visibility remain within the licence terms.
-- The app reads archive files present in the deployed repository. A Streamlit deployment does not automatically receive new files committed later until its app is redeployed/restarted or the repository is synced.
+- The app reads archive files present in the deployed repository. Streamlit Community Cloud syncs commits from the connected GitHub repository; if a new archive snapshot is not reflected, reboot the app from its management page. BSD_API_KEY remains only as a GitHub Actions repository secret for scheduled collection, not as a Streamlit secret.
