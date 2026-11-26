@@ -237,6 +237,19 @@ if current_markets is not None and selected_fixture:
                 st.session_state["historical_stats"] = stats
                 st.session_state["searched_market_count"] = len(current_markets)
 
+def _score_result(home, away):
+    """Return 1/X/2 for a score pair, or None when either score is missing."""
+    try:
+        home_goals, away_goals = int(home), int(away)
+    except (TypeError, ValueError):
+        return None
+    if home_goals > away_goals:
+        return "1"
+    if home_goals < away_goals:
+        return "2"
+    return "X"
+
+
 if "historical_results" in st.session_state:
     matches = st.session_state["historical_results"]
     stats = st.session_state.get("historical_stats", {})
@@ -259,6 +272,23 @@ if "historical_results" in st.session_state:
                     "Lig": item.get("league") or "—",
                     "Ev sahibi": item.get("home_team") or "—",
                     "Deplasman": item.get("away_team") or "—",
+                    "İY Skoru": (
+                        f"{item.get('half_time_home_score')}–{item.get('half_time_away_score')}"
+                        if item.get("half_time_home_score") is not None and item.get("half_time_away_score") is not None
+                        else "—"
+                    ),
+                    "MS Skoru": (
+                        f"{item.get('home_score')}–{item.get('away_score')}"
+                        if item.get("home_score") is not None and item.get("away_score") is not None
+                        else "—"
+                    ),
+                    "HT/FT": (
+                        f"{_score_result(item.get('half_time_home_score'), item.get('half_time_away_score'))}/"
+                        f"{_score_result(item.get('home_score'), item.get('away_score'))}"
+                        if _score_result(item.get("half_time_home_score"), item.get("half_time_away_score"))
+                        and _score_result(item.get("home_score"), item.get("away_score"))
+                        else "—"
+                    ),
                 })
             st.dataframe(table_rows, use_container_width=True, hide_index=True)
         else:
