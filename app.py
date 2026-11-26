@@ -380,39 +380,59 @@ def find_fixtures(home_name: str, away_name: str) -> list[dict]:
 
 
 def find_archived_fixtures(home_name: str, away_name: str) -> list[dict]:
-    """Search only the checked-out GitHub archive; performs no network requests."""
-    path = DATA_ROOT / "upcoming" / "events.json.gz"
-    events = read_gzip_json(path)
-    if not isinstance(events, list):
-        return []
+    """Search upcoming and historical event snapshots in the local GitHub archive."""
     wanted_home, wanted_away = norm_name(home_name), norm_name(away_name)
-    found = []
-    for event in events:
-        if not isinstance(event, dict):
+    if not wanted_home or not wanted_away or not DATA_ROOT.exists():
+        return []
+    found, seen = [], set()
+    for event_file in sorted(DATA_ROOT.rglob("events.json.gz")):
+        events = read_gzip_json(event_file)
+        if not isinstance(events, list):
             continue
-        home, away = event_sides(event)
-        if norm_name(home) != wanted_home or norm_name(away) != wanted_away:
-            continue
-        event_id = get_value(event, "id", "event_id")
-        if event_id is None:
-            continue
-        found.append({
-            "id": event_id, "home_team": home, "away_team": away,
-            "date": get_value(event, "event_date", "date", "kickoff_at"),
-            "league": get_value(event, "league_name", "league"),
-            "status": get_value(event, "status"),
-        })
-    return sorted(found, key=lambda item: str(item.get("date") or ""))
+        is_upcoming = event_file.parent.name == "upcoming"
+        odds_dir = event_file.parent / "odds"
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            home, away = event_sides(event)
+            if norm_name(home) != wanted_home or norm_name(away) != wanted_away:
+                continue
+            event_id = get_value(event, "id", "event_id")
+            if event_id is None or str(event_id) in seen:
+                continue
+            if not is_upcoming and not (odds_dir / f"{event_id}.json.gz").exists():
+                continue
+            seen.add(str(event_id))
+            found.append({"id": event_id, "home_team": home, "away_team": away,
+                "date": get_value(event, "event_date", "date", "kickoff_at"),
+                "league": get_value(event, "league_name", "league"),
+                "status": get_value(event, "status"),
+                "archive_type": "upcoming" if is_upcoming else "historical"})
+    return sorted(found, key=lambda item: str(item.get("date") or ""), reverse=True)
 
 
 def get_archived_consensus_1x2(event_id: int | str) -> dict:
-    path = DATA_ROOT / "upcoming" / "odds" / f"{event_id}.json.gz"
-    payload = read_gzip_json(path)
-    if not isinstance(payload, dict):
-        return {"home": None, "draw": None, "away": None}
-    odds = payload.get("odds", payload)
-    return {
-        "home": odds.get("home_win"),
-        "draw": odds.get("draw"),
-        "away": odds.get("away_win"),
-    }
+    """Read consensus odds from upcoming snapshots or historical odds rows."""
+    snapshot = read_gzip_json(DATA_ROOT / "upcoming" / "odds" / f"{event_id}.json.gz")
+    if isinstance(snapshot, dict):
+        odds = snapshot.get("odds", snapshot)
+        if isinstance(odds, dict) and any(odds.get(k) is not None for k in ("home_win", "draw", "away_win")):
+            return {"home": odds.get("home_win"), "draw": odds.get("draw"), "away": odds.get("away_win")}
+    for odds_file in DATA_ROOT.rglob(f"odds/{event_id}.json.gz"):
+        rows = read_gzip_json(odds_file)
+        if not isinstance(rows, list):
+            continue
+        prices = {}
+        for row in rows:
+            if not isinstance(row, dict) or row.get("market") != "1x2":
+                continue
+            if row.get("bookmaker_slug") not in (None, "consensus"):
+                continue
+            outcome = str(row.get("outcome", "")).upper()
+            if outcome in ("HOME", "DRAW", "AWAY"):
+                value = row.get("closing_decimal_odds") or row.get("decimal_odds")
+                if value is not None:
+                    prices[outcome] = value
+        if all(k in prices for k in ("HOME", "DRAW", "AWAY")):
+            return {"home": prices["HOME"], "draw": prices["DRAW"], "away": prices["AWAY"]}
+    return {"home": None, "draw": None, "away": None}
