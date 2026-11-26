@@ -436,3 +436,165 @@ def get_archived_consensus_1x2(event_id: int | str) -> dict:
         if all(k in prices for k in ("HOME", "DRAW", "AWAY")):
             return {"home": prices["HOME"], "draw": prices["DRAW"], "away": prices["AWAY"]}
     return {"home": None, "draw": None, "away": None}
+
+
+def _odds_identity(row: dict) -> str:
+    """Stable identity for one market selection, including period and line."""
+    market = str(row.get("market") or "").strip().lower()
+    outcome = str(row.get("outcome") or "").strip().lower()
+    period = str(get_value(row, "period", "time_period", "market_period") or "full_time").strip().lower()
+    line = get_value(row, "line", "handicap", "total")
+    push = str(row.get("push") or "").strip().lower()
+    if line is not None:
+        try:
+            line = format(Decimal(str(line)).normalize(), "f")
+        except (InvalidOperation, ValueError):
+            line = str(line).strip().lower()
+    else:
+        line = ""
+    return json.dumps([market, period, line, outcome, push], ensure_ascii=False, separators=(",", ":"))
+
+
+def _consensus_rows(rows: Any, price_field: str) -> dict[str, dict]:
+    """Map consensus odds rows to market-selection identities."""
+    result = {}
+    if not isinstance(rows, list):
+        return result
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if row.get("bookmaker_slug") not in (None, "consensus"):
+            continue
+        if not row.get("market") or not row.get("outcome"):
+            continue
+        price = row.get(price_field)
+        try:
+            price = float(price)
+        except (TypeError, ValueError):
+            continue
+        if price <= 1:
+            continue
+        identity = _odds_identity(row)
+        result[identity] = {
+            "market": str(row.get("market")),
+            "period": str(get_value(row, "period", "time_period", "market_period") or "full_time"),
+            "line": get_value(row, "line", "handicap", "total"),
+            "outcome": str(row.get("outcome")),
+            "price": price,
+        }
+    return result
+
+
+def get_archived_market_odds(event_id: int | str, archive_type: str = "upcoming") -> dict[str, dict]:
+    """Read all archived consensus market selections for a fixture."""
+    if archive_type == "upcoming":
+        path = DATA_ROOT / "upcoming" / "odds" / f"{event_id}.json.gz"
+        payload = read_gzip_json(path)
+        if isinstance(payload, list):
+            return _consensus_rows(payload, "decimal_odds")
+        # Compatibility with older upcoming snapshots that stored only the
+        # eleven-field /events/{id}/odds summary.
+        if isinstance(payload, dict):
+            odds = payload.get("odds", payload)
+            if isinstance(odds, dict):
+                rows = []
+                for field, market, outcome in (
+                    ("home_win", "1x2", "HOME"), ("draw", "1x2", "DRAW"), ("away_win", "1x2", "AWAY"),
+                    ("over_15_goals", "over_under_15", "over"), ("under_15_goals", "over_under_15", "under"),
+                    ("over_25_goals", "over_under_25", "over"), ("under_25_goals", "over_under_25", "under"),
+                    ("over_35_goals", "over_under_35", "over"), ("under_35_goals", "over_under_35", "under"),
+                    ("btts_yes", "btts", "yes"), ("btts_no", "btts", "no"),
+                ):
+                    if odds.get(field) is not None:
+                        rows.append({"market": market, "outcome": outcome, "decimal_odds": odds[field], "bookmaker_slug": "consensus"})
+                return _consensus_rows(rows, "decimal_odds")
+        return {}
+
+    for odds_file in DATA_ROOT.rglob(f"{event_id}.json.gz"):
+        if odds_file.parent.name != "odds":
+            continue
+        rows = read_gzip_json(odds_file)
+        return _consensus_rows(rows, "closing_decimal_odds")
+    return {}
+
+
+@lru_cache(maxsize=1)
+def historical_market_index() -> tuple[list[dict], dict]:
+    """Index finished archive matches with their available closing consensus markets."""
+    matches, stats, seen = [], {"event_files": 0, "events_seen": 0, "indexed": 0, "market_selections": 0}, set()
+    if not DATA_ROOT.exists():
+        return matches, stats
+    for event_file in sorted(DATA_ROOT.rglob("events.json.gz")):
+        if event_file.parent.name == "upcoming":
+            continue
+        events = read_gzip_json(event_file)
+        if not isinstance(events, list):
+            continue
+        stats["event_files"] += 1
+        odds_dir = event_file.parent / "odds"
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            event_id = get_value(event, "id", "event_id")
+            if event_id is None or str(event_id) in seen:
+                continue
+            seen.add(str(event_id))
+            stats["events_seen"] += 1
+            odds_path = odds_dir / f"{event_id}.json.gz"
+            rows = read_gzip_json(odds_path)
+            prices = _consensus_rows(rows, "closing_decimal_odds")
+            if not prices:
+                continue
+            home, away = event_sides(event)
+            matches.append({
+                "event_id": event_id,
+                "date": get_value(event, "event_date", "date", "kickoff_at"),
+                "league": get_value(event, "league_name", "league"),
+                "home_team": home, "away_team": away,
+                "home_score": get_value(event, "home_score"),
+                "away_score": get_value(event, "away_score"),
+                "status": get_value(event, "status"),
+                "markets": prices,
+            })
+            stats["indexed"] += 1
+            stats["market_selections"] += len(prices)
+    return matches, stats
+
+
+def rank_historical_market_matches(current_markets: dict[str, dict]) -> tuple[list[dict], dict]:
+    """Rank historical matches by mean per-selection price similarity.
+
+    A missing historical selection scores zero. For a matched selection,
+    similarity is 1 - relative price difference, using the larger price as
+    denominator. The final percentage is averaged over every selection in
+    the selected fixture, so missing markets reduce the score.
+    """
+    history, stats = historical_market_index()
+    if not current_markets:
+        return [], stats
+    ranked = []
+    total = len(current_markets)
+    for item in history:
+        old = item["markets"]
+        scores = []
+        matched = 0
+        for identity, current in current_markets.items():
+            previous = old.get(identity)
+            if previous is None:
+                scores.append(0.0)
+                continue
+            matched += 1
+            denominator = max(current["price"], previous["price"])
+            score = 1.0 - abs(current["price"] - previous["price"]) / denominator
+            scores.append(max(0.0, score) * 100.0)
+        similarity = sum(scores) / total if total else 0.0
+        if matched:
+            ranked.append({
+                **{k: v for k, v in item.items() if k != "markets"},
+                "similarity_pct": round(similarity, 2),
+                "matched_selections": matched,
+                "total_selections": total,
+                "coverage_pct": round(matched / total * 100.0, 2),
+            })
+    ranked.sort(key=lambda x: (x["similarity_pct"], x["matched_selections"], str(x.get("date") or "")), reverse=True)
+    return ranked, stats
