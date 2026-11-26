@@ -93,10 +93,23 @@ st.caption("Bir yaklaşan maçı bul, consensus 1X2 oranlarını al ve aynı ora
 with st.container(border=True):
     st.markdown("#### 01 · Karşılaştırılacak maç")
     left, right = st.columns(2)
+    team_catalog = backend.archived_team_names()
     with left:
         home_name = st.text_input("EV SAHİBİ TAKIM", placeholder="Örn. Arsenal", key="home_team")
+        home_q = backend.norm_name(home_name)
+        home_options = [name for name in team_catalog if home_q and home_q in backend.norm_name(name)][:12]
+        if home_options:
+            home_pick = st.selectbox("Ev sahibi takım önerileri", ["— Yazdığım adı kullan —"] + home_options, key="home_team_suggestion")
+            if home_pick != "— Yazdığım adı kullan —":
+                home_name = home_pick
     with right:
         away_name = st.text_input("DEPLASMAN TAKIMI", placeholder="Örn. Chelsea", key="away_team")
+        away_q = backend.norm_name(away_name)
+        away_options = [name for name in team_catalog if away_q and away_q in backend.norm_name(name)][:12]
+        if away_options:
+            away_pick = st.selectbox("Deplasman takım önerileri", ["— Yazdığım adı kullan —"] + away_options, key="away_team_suggestion")
+            if away_pick != "— Yazdığım adı kullan —":
+                away_name = away_pick
     find_clicked = st.button("MAÇLARI BUL  →", type="primary", use_container_width=True)
 
 if find_clicked:
