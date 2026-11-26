@@ -279,6 +279,15 @@ def archived_team_names() -> tuple[str, ...]:
                     names.add(home)
                 if away:
                     names.add(away)
+    upcoming = read_gzip_json(DATA_ROOT / "upcoming" / "events.json.gz")
+    if isinstance(upcoming, list):
+        for event in upcoming:
+            if isinstance(event, dict):
+                home, away = event_sides(event)
+                if home:
+                    names.add(home)
+                if away:
+                    names.add(away)
     return tuple(sorted(names, key=str.casefold))
 
 
