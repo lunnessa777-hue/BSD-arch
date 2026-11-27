@@ -614,7 +614,9 @@ def historical_market_index() -> tuple[list[dict], dict]:
             ):
                 prices = _consensus_rows(rows, price_field)
                 for identity, price in prices.items():
-                    column_identity = f"{identity}|{price_type}"
+                    # Keep opening keys unchanged for the existing match-ranking
+                    # workflow; closing prices use a separate, collision-safe key.
+                    column_identity = identity if price_type == "opening" else f"{identity}::closing"
                     existing["markets"].setdefault(
                         column_identity,
                         {**price, "price_type": price_type},
