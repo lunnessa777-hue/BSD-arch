@@ -303,6 +303,18 @@ def main():
         "chunks": chunks,
     }
     summary_dir = root / f"{args_start}_{args_end}"
+    upcoming_error = None
+    try:
+        archive_upcoming(client, root)
+    except Exception as exc:
+        upcoming_error = exc
+        print(f"Upcoming snapshot collection failed: {exc}", file=sys.stderr)
+
+    # Record the complete run count, including the upcoming-fixture refresh.
+    summary["api_requests"] = client.request_count
+    summary["upcoming_snapshot_updated"] = upcoming_error is None
+    if upcoming_error:
+        summary["upcoming_error"] = str(upcoming_error)
     atomic_gzip_json(summary_dir / "run_manifest.json.gz", summary)
     print(json.dumps({
         "events_total_from_api": summary["events_total_from_api"],
@@ -310,14 +322,9 @@ def main():
         "failures": failures,
         "api_requests": client.request_count,
         "chunks": totals["leaf_chunks"],
+        "upcoming_snapshot_updated": upcoming_error is None,
         "summary": str(summary_dir / "run_manifest.json.gz"),
     }, ensure_ascii=False))
-    upcoming_error = None
-    try:
-        archive_upcoming(client, root)
-    except Exception as exc:
-        upcoming_error = exc
-        print(f"Upcoming snapshot collection failed: {exc}", file=sys.stderr)
 
     if failures:
         raise SystemExit(1)
