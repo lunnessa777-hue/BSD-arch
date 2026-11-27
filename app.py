@@ -538,10 +538,17 @@ def get_archived_market_odds(event_id: int | str, archive_type: str = "upcoming"
 
 @lru_cache(maxsize=1)
 def historical_market_index() -> tuple[list[dict], dict]:
-    """Index archived matches with their available opening consensus markets."""
-    matches, stats, seen = [], {"event_files": 0, "events_seen": 0, "indexed": 0, "market_selections": 0}, set()
+    """Index archived matches, merging duplicate snapshots by event ID.
+
+    Overlapping archive windows can contain the same fixture more than once.
+    Prefer the snapshot with the most complete score data, while merging
+    available opening-market selections from every copy.
+    """
+    by_event: dict[str, dict] = {}
+    stats = {"event_files": 0, "events_seen": 0, "indexed": 0, "market_selections": 0}
     if not DATA_ROOT.exists():
-        return matches, stats
+        return [], stats
+
     for event_file in sorted(DATA_ROOT.rglob("events.json.gz")):
         if event_file.parent.name == "upcoming":
             continue
@@ -550,36 +557,73 @@ def historical_market_index() -> tuple[list[dict], dict]:
             continue
         stats["event_files"] += 1
         odds_dir = event_file.parent / "odds"
+
         for event in events:
             if not isinstance(event, dict):
                 continue
             event_id = get_value(event, "id", "event_id")
-            if event_id is None or str(event_id) in seen:
+            if event_id is None:
                 continue
-            seen.add(str(event_id))
+            event_key = str(event_id)
             stats["events_seen"] += 1
-            odds_path = odds_dir / f"{event_id}.json.gz"
-            rows = read_gzip_json(odds_path)
-            prices = _consensus_rows(rows, "opening_decimal_odds")
-            if not prices:
-                continue
-            home, away = event_sides(event)
-            matches.append({
+
+            ft_home, ft_away = score_pair(event, "ft")
+            ht_home, ht_away = score_pair(event, "ht")
+            score_fields = sum(value is not None for value in (ft_home, ft_away, ht_home, ht_away))
+            status = str(get_value(event, "status") or "").strip().lower()
+            completed = status in {"finished", "complete", "completed", "ended", "ft", "full_time"}
+            candidate = {
                 "event_id": event_id,
                 "date": get_value(event, "event_date", "date", "kickoff_at"),
                 "league": get_value(event, "league_name", "league"),
-                "home_team": home, "away_team": away,
-                "home_score": score_pair(event, "ft")[0],
-                "away_score": score_pair(event, "ft")[1],
-                "half_time_home_score": score_pair(event, "ht")[0],
-                "half_time_away_score": score_pair(event, "ht")[1],
+                "home_team": event_sides(event)[0],
+                "away_team": event_sides(event)[1],
+                "home_score": ft_home,
+                "away_score": ft_away,
+                "half_time_home_score": ht_home,
+                "half_time_away_score": ht_away,
                 "status": get_value(event, "status"),
-                "markets": prices,
-            })
-            stats["indexed"] += 1
-            stats["market_selections"] += len(prices)
-    return matches, stats
+                "_score_fields": score_fields,
+                "_completed": completed,
+                "markets": {},
+            }
 
+            existing = by_event.get(event_key)
+            if existing is None:
+                by_event[event_key] = candidate
+                existing = candidate
+            else:
+                # Retain the better score/status snapshot; fill other metadata
+                # from duplicate snapshots without replacing populated values.
+                old_rank = (existing["_score_fields"], existing["_completed"])
+                new_rank = (candidate["_score_fields"], candidate["_completed"])
+                if new_rank > old_rank:
+                    old_markets = existing["markets"]
+                    existing.update(candidate)
+                    existing["markets"] = old_markets
+                for field in ("date", "league", "home_team", "away_team", "status"):
+                    if existing.get(field) in (None, "") and candidate.get(field) not in (None, ""):
+                        existing[field] = candidate[field]
+
+            rows = read_gzip_json(odds_dir / f"{event_id}.json.gz")
+            prices = _consensus_rows(rows, "opening_decimal_odds")
+            # Preserve any previously captured selection and add selections
+            # found in overlapping snapshots.
+            for identity, price in prices.items():
+                existing["markets"].setdefault(identity, price)
+
+    matches = []
+    for item in by_event.values():
+        item.pop("_score_fields", None)
+        item.pop("_completed", None)
+        if not item["markets"]:
+            continue
+        stats["indexed"] += 1
+        stats["market_selections"] += len(item["markets"])
+        matches.append(item)
+
+    matches.sort(key=lambda item: str(item.get("date") or ""), reverse=True)
+    return matches, stats
 
 def rank_historical_market_matches(
     current_markets: dict[str, dict],
