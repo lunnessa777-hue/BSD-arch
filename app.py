@@ -67,10 +67,9 @@ class BSDAPIError(RuntimeError):
     pass
 
 def api_get(path: str, params: dict[str, Any] | None = None) -> Any:
-    if os.environ.get("BSD_API_DISABLED", "").strip().lower() in ("1", "true", "yes"):
-        raise BSDAPIError("BSD API erişimi bu uygulamada devre dışı. GitHub arşivindeki kayıtlı veriler kullanılmalı.")
-    if not TOKEN:
-        raise BSDAPIError("BSD_API_KEY sunucu ortamında tanımlı değil.")
+    # The user-facing archive application is deliberately offline from BSD.
+    # Only scripts/archive_football.py is allowed to collect fresh API data.
+    raise BSDAPIError("BSD API erişimi uygulamada tamamen kapalı. GitHub arşivindeki kayıtlı veriler kullanılmalı.")
     try:
         response = requests.get(BASE_URL + path.lstrip("/"), headers={"Authorization": f"Token {TOKEN}", "Accept": "application/json"}, params=params or {}, timeout=25)
     except requests.RequestException as exc:
@@ -230,13 +229,11 @@ def home(): return render_template("index.html")
 def fixtures():
     home_name, away_name = request.args.get("home", "").strip(), request.args.get("away", "").strip()
     if len(home_name) < 2 or len(away_name) < 2: return jsonify({"error": "Ev sahibi ve deplasman takım adlarını girin."}), 400
-    try: return jsonify({"fixtures": find_fixtures(home_name, away_name)})
-    except BSDAPIError as exc: return jsonify({"error": str(exc)}), 502
+    return jsonify({"fixtures": find_archived_fixtures(home_name, away_name)})
 
 @app.get("/api/fixture/<int:event_id>/odds")
 def fixture_odds(event_id: int):
-    try: return jsonify({"event_id": event_id, "odds": get_consensus_1x2(event_id)})
-    except BSDAPIError as exc: return jsonify({"error": str(exc)}), 502
+    return jsonify({"event_id": event_id, "odds": get_archived_consensus_1x2(event_id)})
 
 @app.get("/api/historical-matches")
 def historical_matches():
@@ -254,7 +251,7 @@ def rebuild_index():
 
 @app.get("/api/health")
 def health():
-    return jsonify({"status": "ok", "archive_dir_exists": DATA_ROOT.exists(), "api_key_configured": bool(TOKEN)})
+    return jsonify({"status": "ok", "archive_dir_exists": DATA_ROOT.exists(), "api_key_configured": False, "archive_only": True})
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "8000")), debug=False)
