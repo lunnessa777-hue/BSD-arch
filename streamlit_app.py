@@ -570,11 +570,22 @@ with st.container(border=True):
                                 matched_targets += 1
                                 break
 
+                same_searched_pair = bool(
+                    selected_fixture
+                    and row["Ev sahibi"].casefold() == str(selected_fixture.get("home_team") or "").casefold()
+                    and row["Deplasman"].casefold() == str(selected_fixture.get("away_team") or "").casefold()
+                )
                 home_pinned = row["Ev sahibi"].casefold() in selected_home_keys
                 away_pinned = row["Deplasman"].casefold() in selected_away_keys
+                # With an A-vs-B reference fixture, prioritize that exact pairing only;
+                # other fixtures involving A or B alone must not receive priority.
+                manual_pin_priority = (
+                    0 if (home_pinned or away_pinned) else 1
+                ) if not reference_fixture_id else 1
                 display_row = {k: v for k, v in row.items() if not k.startswith("_")}
                 display_row["_is_reference"] = is_reference
-                display_row["_pin_priority"] = 0 if (is_reference or home_pinned or away_pinned) else 1
+                display_row["_pair_priority"] = 0 if same_searched_pair else 1
+                display_row["_pin_priority"] = manual_pin_priority
                 display_row["_matched_targets"] = matched_targets
                 if reference_fixture_id and not is_reference and matched_targets == 0:
                     continue
@@ -591,6 +602,7 @@ with st.container(border=True):
         filtered_rows.sort(
             key=lambda row: (
                 0 if row["_is_reference"] else 1,
+                row["_pair_priority"] if reference_fixture_id else 1,
                 -row["_matched_targets"] if reference_fixture_id or (searched_odds and selected_odds_filters) else 0,
                 row["_pin_priority"],
                 str(row.get("Tarih") or ""),
