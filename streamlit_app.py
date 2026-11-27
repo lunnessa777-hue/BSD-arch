@@ -443,19 +443,20 @@ with st.container(border=True):
             key="market_table_scores",
         )
 
-        selected_odds_filters = st.multiselect(
-            "Filtrelenecek oran sütunları",
-            odds_columns,
-            default=[],
-            key="market_table_odds_columns",
-            help="Önce karşılaştırmak istediğin oran sütunlarını seç. Aranacak oranlar bu sütunlarda aranır.",
-        )
-        searched_odds_text = st.text_input(
-            "Aranacak oranlar",
-            placeholder="Örn. 1.85, 2.10, 2.75, 3.40",
-            key="market_table_searched_odds",
-            help="Birden fazla oranı virgül, boşluk veya noktalı virgülle yaz. Seçtiğin oran sütunlarındaki en yakın değerler üst sıralara çıkar.",
-        )
+        with st.expander("Filtrelenecek oran sütunları", expanded=False):
+            selected_odds_filters = st.multiselect(
+                "Oran sütunlarını seç",
+                odds_columns,
+                default=[],
+                key="market_table_odds_columns",
+                help="Yalnızca burada seçtiğin oran sütunları aranır ve sıralamaya katılır.",
+            )
+            searched_odds_text = st.text_input(
+                "Aranacak oranlar",
+                placeholder="Örn. 1.85, 2.10, 2.75, 3.40",
+                key="market_table_searched_odds",
+                help="Birden fazla oranı virgül, boşluk veya noktalı virgülle yaz. Yalnızca yukarıda seçtiğin sütunlarda aranır.",
+            )
         import re
         odds_tokens = re.findall(r"\d+(?:[.,]\d+)?", searched_odds_text)
         searched_odds = []
