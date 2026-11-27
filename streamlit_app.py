@@ -348,8 +348,8 @@ if "historical_results" in st.session_state:
 
 with st.container(border=True):
     st.markdown("#### 05 · Excel tarzı tüm pazarlar oran tablosu")
-    st.caption("Arşivde bulunan tüm maçların açılış consensus oranları. Her maç bir satır, her pazar seçimi ayrı sütundur.")
-    with st.spinner("Arşivdeki tüm açılış oranları tabloya hazırlanıyor..."):
+    st.caption("Arşivde bulunan tüm maçların açılış ve kapanış consensus oranları. Her maç bir satır; her pazar, periyot, çizgi, seçim ve oran türü ayrı sütundur.")
+    with st.spinner("Arşivdeki tüm pazar oranları tabloya hazırlanıyor..."):
         market_matches, market_stats = backend.historical_market_index()
 
     if not market_matches:
@@ -358,6 +358,9 @@ with st.container(border=True):
         import hashlib
 
         def _market_column_label(identity, price_row):
+            base_identity, separator, price_type = str(identity).rpartition("|")
+            if not separator:
+                base_identity, price_type = str(identity), "opening"
             label_parts = [
                 str(price_row.get("market") or "Pazar"),
                 str(price_row.get("period") or "full_time"),
@@ -365,9 +368,8 @@ with st.container(border=True):
             if price_row.get("line") is not None:
                 label_parts.append(f"Çizgi {price_row['line']}")
             label_parts.append(str(price_row.get("outcome") or "Seçim"))
-            # Identity suffix guarantees one visible selector label per exact
-            # market/period/line/outcome/push identity, even when display names collide.
-            identity_tag = hashlib.sha1(str(identity).encode("utf-8")).hexdigest()[:8]
+            label_parts.append("Açılış" if price_type == "opening" else "Kapanış")
+            identity_tag = hashlib.sha1(str(base_identity).encode("utf-8")).hexdigest()[:8]
             label_parts.append(f"ID {identity_tag}")
             return " | ".join(label_parts)
 
@@ -383,12 +385,22 @@ with st.container(border=True):
         reference_fixture_id = None
         if current_markets is not None and selected_fixture:
             reference_fixture_id = str(selected_fixture.get("id"))
-            for identity, item in current_markets.items():
+            archived_reference = next(
+                (match for match in market_matches
+                 if str(match.get("event_id", "")) == reference_fixture_id),
+                None,
+            )
+            if archived_reference:
+                reference_prices = archived_reference.get("markets", {})
+            else:
+                reference_prices = {
+                    f"{identity}|opening": {**item, "price_type": "opening"}
+                    for identity, item in current_markets.items()
+                }
+            for identity, item in reference_prices.items():
                 identity = str(identity)
                 reference_market_prices[identity] = float(item["price"])
                 reference_identity_prices[identity] = float(item["price"])
-                # Reuse the archive label for this identity when available so
-                # the selected UI column maps back to exactly one identity.
                 label = market_labels.get(identity) or _market_column_label(identity, item)
                 market_labels[identity] = label
                 reference_identity_labels[identity] = label
@@ -513,33 +525,32 @@ with st.container(border=True):
                     help="Birden fazla oranı virgül, boşluk veya noktalı virgülle yaz.",
                 )
         import re
+        from decimal import Decimal, InvalidOperation
+
+        def _digit_signature(value):
+            try:
+                number = Decimal(str(value)).normalize()
+                if not number.is_finite() or number <= 1:
+                    return None
+                digits = format(number, "f").replace(".", "").replace("-", "")
+                return "".join(sorted(digits)) if digits else None
+            except (InvalidOperation, TypeError, ValueError):
+                return None
+
         searched_odds = []
         invalid_odds_tokens = []
-        if reference_identity_prices:
-            reference_patterns = {}
-            for identity, price in reference_identity_prices.items():
-                raw = str(price)
-                decimals = len(raw.split(".", 1)[1]) if "." in raw else 0
-                if decimals >= 3:
-                    fractional = f"{price:.3f}".split(".", 1)[1]
-                    reference_patterns[identity] = ("three_decimal_permutation", "".join(sorted(fractional)))
-                else:
-                    combined = f"{price:.2f}".replace(".", "")
-                    reference_patterns[identity] = ("two_decimal_permutation", "".join(sorted(combined)))
-        else:
+        if not reference_identity_prices:
             odds_tokens = re.findall(r"\d+(?:[.,]\d+)?", searched_odds_text)
             for token in odds_tokens:
-                normalized = token.replace(",", ".")
-                if "." not in normalized and len(normalized) == 3:
-                    searched_odds.append({"mode": "two_decimal_permutation", "digits": "".join(sorted(normalized))})
-                elif "." in normalized:
-                    integer_part, fractional_part = normalized.split(".", 1)
-                    if len(integer_part) == 1 and len(fractional_part) == 3 and integer_part.isdigit() and fractional_part.isdigit():
-                        searched_odds.append({"mode": "three_decimal_permutation", "digits": "".join(sorted(fractional_part))})
-                    else:
-                        invalid_odds_tokens.append(token)
+                signature = _digit_signature(token.replace(",", "."))
+                if signature:
+                    searched_odds.append(signature)
                 else:
                     invalid_odds_tokens.append(token)
+        reference_patterns = {
+            identity: _digit_signature(price)
+            for identity, price in reference_identity_prices.items()
+        }
 
         filtered_rows = []
         if date_from <= date_to:
@@ -555,47 +566,35 @@ with st.container(border=True):
 
                 matched_targets = 0
                 comparable_market_count = 0
-                if reference_identity_prices:
+                apply_reference_matching = bool(reference_identity_prices and selected_odds_filters)
+                apply_manual_matching = bool(not reference_identity_prices and searched_odds and selected_odds_filters)
+                if apply_reference_matching:
                     selected_identities = [
                         identity for identity, label in reference_identity_labels.items()
-                        if label in selected_odds_filters and identity in reference_patterns
+                        if label in selected_odds_filters and reference_patterns.get(identity)
                     ]
-                    comparable_market_count = len(selected_identities)
                     candidate_markets = row.get("_market_prices_by_identity", {})
                     for identity in selected_identities:
-                        target_mode, target_digits = reference_patterns[identity]
-                        candidate_price = candidate_markets.get(identity)
-                        if candidate_price is None or is_reference:
-                            continue
-                        price = float(candidate_price)
-                        if target_mode == "two_decimal_permutation":
-                            candidate_digits = f"{price:.2f}".replace(".", "")
-                        else:
-                            candidate_digits = f"{price:.3f}".split(".", 1)[1]
-                        if "".join(sorted(candidate_digits)) == target_digits:
-                            matched_targets += 1
-                elif searched_odds:
-                    row_prices = [
-                        float(row[column])
-                        for column in selected_odds_filters
-                        if row.get(column) is not None
+                        target_digits = reference_patterns[identity]
+                        candidate_digits = _digit_signature(candidate_markets.get(identity))
+                        if candidate_digits:
+                            comparable_market_count += 1
+                            if candidate_digits == target_digits and not is_reference:
+                                matched_targets += 1
+                elif apply_manual_matching:
+                    selected_columns = [
+                        column for column in selected_odds_filters
+                        if column in row and row.get(column) is not None
                     ]
                     comparable_market_count = len(searched_odds)
-                    for target in searched_odds:
-                        if any(
-                            "".join(sorted(
-                                f"{price:.2f}".replace(".", "")
-                                if target["mode"] == "two_decimal_permutation"
-                                else f"{price:.3f}".split(".", 1)[1]
-                            )) == target["digits"]
-                            for price in row_prices
-                        ):
-                            matched_targets += 1
+                    row_signatures = {_digit_signature(row[column]) for column in selected_columns}
+                    row_signatures.discard(None)
+                    matched_targets = sum(1 for target in searched_odds if target in row_signatures)
                 similarity_pct = (
                     100.0 * matched_targets / comparable_market_count
                     if comparable_market_count else 0.0
                 )
-                if is_reference and reference_identity_prices:
+                if is_reference and apply_reference_matching:
                     similarity_pct = 100.0
 
                 # A and B are an ordered pair: A must be the home team and B
@@ -631,7 +630,7 @@ with st.container(border=True):
                 display_row["_matched_targets"] = matched_targets
                 display_row["_comparable_markets"] = comparable_market_count
                 display_row["_similarity_pct"] = similarity_pct
-                if reference_fixture_id and not is_reference and matched_targets == 0:
+                if apply_reference_matching and not is_reference and matched_targets == 0:
                     continue
                 filtered_rows.append(display_row)
 
@@ -646,7 +645,7 @@ with st.container(border=True):
         filtered_rows.sort(
             key=lambda row: (
                 0 if row["_is_reference"] else 1,
-                -row["_similarity_pct"] if reference_fixture_id or (searched_odds and selected_odds_filters) else 0,
+                -row["_similarity_pct"] if (reference_identity_prices and selected_odds_filters) or (searched_odds and selected_odds_filters) else 0,
                 -row["_matched_targets"],
                 row["_pin_priority"],
                 str(row.get("Tarih") or ""),
@@ -657,7 +656,7 @@ with st.container(border=True):
         visible_rows = []
         for row in filtered_rows:
             visible = {k: v for k, v in row.items() if not k.startswith("_")}
-            if reference_fixture_id or (searched_odds and selected_odds_filters):
+            if (reference_identity_prices and selected_odds_filters) or (searched_odds and selected_odds_filters):
                 visible["Permütasyon eşleşmesi"] = (
                     f"{row['_matched_targets']}/{row['_comparable_markets']}"
                 )
@@ -670,7 +669,7 @@ with st.container(border=True):
             f"{len(visible_rows):,} maç · {len(odds_columns):,} farklı pazar sütunu · "
             f"Üste sabitlenen: {pinned_count:,} · "
             + (f"Referans maç: {selected_fixture.get('home_team')} – {selected_fixture.get('away_team')} · Yüzde, eşleşen pazar / seçili referans pazarı üzerinden hesaplanır · Eşleşen maç: {matched_fixture_count:,} · " if reference_fixture_id else (f"Rakam kombinasyonları eşleşen maç: {matched_fixture_count:,} · " if searched_odds and selected_odds_filters else ""))
-            + "Yalnızca açılış oranları"
+            + "Açılış ve kapanış oranları · Eşleşme, aynı pazar sütunundaki rakam çoklu kümeleri üzerinden hesaplanır"
         )
         st.dataframe(
             display_df,
