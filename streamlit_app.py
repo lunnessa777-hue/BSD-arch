@@ -588,11 +588,19 @@ with st.container(border=True):
                 )
                 home_pinned = row["Ev sahibi"].casefold() in selected_home_keys
                 away_pinned = row["Deplasman"].casefold() in selected_away_keys
-                # With an A-vs-B reference fixture, prioritize that exact pairing only;
-                # other fixtures involving A or B alone must not receive priority.
-                # Independent home/away pin filters are disabled whenever an A/B
-                # reference fixture is active; only the exact A-home/B-away pair wins.
-                manual_pin_priority = 0 if (home_pinned or away_pinned) and not reference_fixture_id else 1
+                # If both team filters are selected, they define one ordered fixture:
+                # home=A AND away=B. Do not pin every Sporting-vs-anyone or anyone-vs-ManU row.
+                # If only one filter is selected, preserve single-team pin behavior.
+                if reference_fixture_id:
+                    manual_pin_priority = 1
+                elif selected_home_keys and selected_away_keys:
+                    manual_pin_priority = 0 if home_pinned and away_pinned else 1
+                elif selected_home_keys:
+                    manual_pin_priority = 0 if home_pinned else 1
+                elif selected_away_keys:
+                    manual_pin_priority = 0 if away_pinned else 1
+                else:
+                    manual_pin_priority = 1
                 display_row = {k: v for k, v in row.items() if not k.startswith("_")}
                 display_row["_is_reference"] = is_reference
                 display_row["_pair_priority"] = 0 if same_searched_pair else 1
