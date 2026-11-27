@@ -1,0 +1,732 @@
+from __future__ import annotations
+
+import hmac
+import os
+from pathlib import Path
+from datetime import date, datetime
+
+import streamlit as st
+
+st.set_page_config(
+    page_title="BSD Analytics · Historical Match Finder",
+    page_icon="⌁",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+def read_secret(name: str, default: str = "") -> str:
+    value = os.environ.get(name)
+    if value:
+        return value.strip()
+    try:
+        value = st.secrets.get(name, default)
+        return str(value).strip() if value is not None else default
+    except Exception:
+        return default
+
+BSD_API_KEY = read_secret("BSD_API_KEY")
+APP_PASSWORD = read_secret("BSD_APP_PASSWORD")
+ARCHIVE_DIR = read_secret("BSD_ARCHIVE_DIR", "data/football")
+os.environ["BSD_API_KEY"] = BSD_API_KEY
+os.environ["BSD_ARCHIVE_DIR"] = ARCHIVE_DIR
+
+import app as backend  # noqa: E402
+
+
+st.markdown("""
+<style>
+:root { color-scheme: light; }
+.stApp { background: #f3f6fa; color: #17263b; }
+[data-testid="stHeader"] { background: rgba(243,246,250,.96); }
+.block-container { max-width: 1440px; padding-top: 2.1rem; padding-bottom: 3rem; }
+[data-testid="stSidebar"] { background: #14243a; border-right: 1px solid #263b55; }
+[data-testid="stSidebar"] * { color: #f4f7fb !important; }
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+[data-testid="stSidebar"] .stCaption { color: #d2dce8 !important; }
+.stApp, .stApp p, .stApp label, .stApp li,
+.stApp [data-testid="stMarkdownContainer"], .stApp [data-testid="stMarkdownContainer"] * { color: #17263b; }
+h1,h2,h3,h4 { color: #14243a !important; }
+h1 { font-weight: 750; letter-spacing: -.035em; }
+h2,h3,h4 { font-weight: 700; }
+.stCaption, [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] * { color: #52647a !important; }
+[data-testid="stWidgetLabel"], [data-testid="stWidgetLabel"] * { color: #263b55 !important; font-weight: 650 !important; }
+[data-testid="stTextInput"] input, [data-testid="stNumberInput"] input,
+[data-testid="stDateInput"] input, [data-testid="stSelectbox"] [data-baseweb="select"] > div,
+[data-testid="stMultiSelect"] [data-baseweb="select"] > div {
+  background: #ffffff !important; color: #17263b !important;
+  border: 1px solid #aab8c9 !important; border-radius: 8px !important;
+}
+input::placeholder { color: #66788e !important; opacity: 1 !important; }
+[data-baseweb="popover"], [data-baseweb="menu"], [role="listbox"] {
+  background: #ffffff !important; color: #17263b !important;
+}
+[role="option"], [role="option"] * { color: #17263b !important; }
+[data-testid="stVerticalBlockBorderWrapper"] {
+  background: #ffffff; border: 1px solid #d3dce7; border-radius: 12px;
+  box-shadow: 0 5px 18px rgba(24,45,72,.055);
+}
+div[data-testid="stMetric"] { background: #ffffff; border: 1px solid #d3dce7; padding: 17px; border-radius: 10px; }
+div[data-testid="stMetricLabel"], div[data-testid="stMetricLabel"] * { color: #52647a !important; }
+div[data-testid="stMetricValue"], div[data-testid="stMetricValue"] * { color: #087f70 !important; font-weight: 750; }
+.stButton > button, .stFormSubmitButton > button {
+  border-radius: 8px; font-weight: 750; min-height: 2.8rem;
+  border: 1px solid #9aabba; color: #17263b; background: #ffffff;
+}
+.stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"] {
+  background: #087f70 !important; color: #ffffff !important; border-color: #087f70 !important;
+}
+.stButton > button:hover, .stFormSubmitButton > button:hover { border-color: #087f70 !important; color: #075f55 !important; }
+[data-testid="stSidebar"] .stButton > button { background: #ffffff !important; color: #14243a !important; border-color: #d3dce7 !important; }
+[data-testid="stSidebar"] .stButton > button:hover { background: #e5f5f0 !important; color: #075f55 !important; }
+[data-testid="stSelectbox"] [data-baseweb="select"] *,
+[data-testid="stMultiSelect"] [data-baseweb="select"] * { color: #17263b !important; }
+[data-testid="stAlert"] p, [data-testid="stAlert"] div { color: #17263b !important; }
+[data-testid="stDataFrame"] *, [data-testid="stTable"] * { color: #17263b; }
+[data-testid="stDataFrame"], [data-testid="stTable"] { border: 1px solid #d3dce7; border-radius: 8px; overflow: hidden; }
+[data-testid="stAlert"] { border-radius: 9px; }
+hr { border-color: #d3dce7 !important; }
+.login-card { max-width: 440px; margin: 12vh auto 0 auto; padding: 2rem; background: #ffffff; color: #17263b; border: 1px solid #d3dce7; border-radius: 14px; box-shadow: 0 12px 34px rgba(24,45,72,.09); }
+</style>
+""", unsafe_allow_html=True)
+
+def match_date(value):
+    """Convert BSD ISO timestamps to dates for the result filters."""
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def login_screen() -> None:
+    st.markdown('<div class="login-card">', unsafe_allow_html=True)
+    st.markdown("## ⌁ BSD ANALYTICS")
+    st.caption("FOOTBALL INTELLIGENCE · PRIVATE WORKSPACE")
+    st.markdown("### Güvenli giriş")
+    st.write("Uygulamaya devam etmek için şifreni gir.")
+    with st.form("login_form"):
+        password = st.text_input("UYGULAMA ŞİFRESİ", type="password")
+        submitted = st.form_submit_button("GİRİŞ YAP", use_container_width=True)
+    if submitted:
+        if APP_PASSWORD and hmac.compare_digest(password.encode(), APP_PASSWORD.encode()):
+            st.session_state["authenticated"] = True
+            st.rerun()
+        st.error("Şifre hatalı.")
+    st.markdown("</div>", unsafe_allow_html=True)
+
+# TEMPORARY: app password gate disabled for troubleshooting.
+# Re-enable the BSD_APP_PASSWORD login block after debugging.
+
+with st.sidebar:
+    st.markdown("## ⌁ BSD ANALYTICS")
+    st.caption("FOOTBALL INTELLIGENCE")
+    st.divider()
+    st.markdown("**WORKSPACE**")
+    st.markdown("⌕ Historical Match Finder")
+    st.markdown("▦ Multi-market Similarity")
+    st.divider()
+    st.caption("PRIVATE DATA WORKSPACE")
+    if st.button("ÇIKIŞ", use_container_width=True):
+        st.session_state.clear()
+        st.rerun()
+
+st.markdown("### MATCH RESEARCH / ODDS COMPARISON")
+st.title("Historical Match Finder")
+st.caption("Bir maçı seç, mevcut tüm consensus pazarlarını geçmiş maçların açılış oranlarıyla karşılaştır ve benzerlik yüzdesine göre sırala.")
+
+with st.container(border=True):
+    st.markdown("#### 01 · Karşılaştırılacak maç")
+    left, right = st.columns(2)
+    team_catalog = backend.archived_team_names()
+    with left:
+        home_name = st.text_input("EV SAHİBİ TAKIM", value="Sporting CP", placeholder="Örn. Arsenal", key="home_team")
+        home_q = backend.norm_name(home_name)
+        home_options = [name for name in team_catalog if home_q and home_q in backend.norm_name(name)][:12]
+        if home_options:
+            home_pick = st.selectbox("Ev sahibi takım önerileri", ["— Yazdığım adı kullan —"] + home_options, key="home_team_suggestion")
+            if home_pick != "— Yazdığım adı kullan —":
+                home_name = home_pick
+    with right:
+        away_name = st.text_input("DEPLASMAN TAKIMI", value="Manchester United", placeholder="Örn. Chelsea", key="away_team")
+        away_q = backend.norm_name(away_name)
+        away_options = [name for name in team_catalog if away_q and away_q in backend.norm_name(name)][:12]
+        if away_options:
+            away_pick = st.selectbox("Deplasman takım önerileri", ["— Yazdığım adı kullan —"] + away_options, key="away_team_suggestion")
+            if away_pick != "— Yazdığım adı kullan —":
+                away_name = away_pick
+    find_clicked = st.button("MAÇLARI BUL  →", type="primary", use_container_width=True)
+
+if find_clicked:
+    if len(home_name.strip()) < 2 or len(away_name.strip()) < 2:
+        st.error("Ev sahibi ve deplasman takım adlarını gir.")
+    else:
+        with st.spinner("GitHub arşivindeki yaklaşan ve geçmiş maçlar aranıyor..."):
+            try:
+                found_fixtures = backend.find_archived_fixtures(home_name.strip(), away_name.strip())
+                st.session_state["fixtures"] = found_fixtures
+                st.session_state["fixture_search_done"] = True
+                st.session_state.pop("selected_fixture_id", None)
+                st.session_state.pop("selected_fixture", None)
+                st.session_state.pop("current_markets", None)
+                st.session_state.pop("historical_results", None)
+                st.session_state.pop("_market_table_reference_id", None)
+                # If the entered home/away pair identifies exactly one fixture,
+                # load its archived odds automatically; no second selection is needed.
+                if len(found_fixtures) == 1:
+                    only_fixture = found_fixtures[0]
+                    only_markets = backend.get_archived_market_odds(
+                        only_fixture["id"], only_fixture.get("archive_type", "upcoming")
+                    )
+                    st.session_state["selected_fixture_id"] = only_fixture["id"]
+                    st.session_state["selected_fixture"] = only_fixture
+                    st.session_state["current_markets"] = only_markets
+            except backend.BSDAPIError as exc:
+                st.error(str(exc))
+
+fixtures = st.session_state.get("fixtures", [])
+if st.session_state.get("fixture_search_done") and not fixtures:
+    upcoming_file = backend.DATA_ROOT / "upcoming" / "events.json.gz"
+    if not upcoming_file.exists():
+        st.error("Yaklaşan maç arşivi henüz oluşturulmamış. GitHub Actions içindeki ‘Football archive’ iş akışını bir kez çalıştırıp tamamlanmasını bekleyin; ardından uygulamayı yeniden yükleyin.")
+    else:
+        snapshot = backend.read_gzip_json(upcoming_file)
+        manifest = backend.read_gzip_json(backend.DATA_ROOT / "upcoming" / "manifest.json.gz") or {}
+        count = len(snapshot) if isinstance(snapshot, list) else 0
+        updated = manifest.get("retrieved_at_utc", "tarih bilgisi yok")
+        st.warning(f"Yaklaşan arşivde {count:,} maç var (son güncelleme: {updated}); ancak eşleşme hem yaklaşan hem geçmiş maç arşivinde bulunamadı. Geçmiş arşiv kapsamı 28 Ekim 2026 tarihinden başlar.")
+        if manifest.get("events_truncated_by_cap"):
+            st.info(f"Not: API toplam {manifest.get('events_total_from_api', count):,} maç döndürdü; güvenlik sınırı nedeniyle yalnızca ilk {count:,} maç arşivlendi.")
+if fixtures:
+    st.markdown("#### 02 · Arşivde bulunan maç")
+    selected_fixture = st.session_state.get("selected_fixture")
+    current_markets_loaded = st.session_state.get("current_markets")
+    auto_loaded = bool(
+        len(fixtures) == 1
+        and selected_fixture
+        and str(selected_fixture.get("id")) == str(fixtures[0].get("id"))
+        and current_markets_loaded is not None
+    )
+    if auto_loaded:
+        st.success(
+            f"Tek maç bulundu ve oranları otomatik yüklendi: "
+            f"{selected_fixture['home_team']} – {selected_fixture['away_team']} "
+            f"· {selected_fixture.get('date') or 'Tarih belirtilmemiş'}"
+        )
+    else:
+        options = {
+            f"{item['home_team']} – {item['away_team']}  |  {item.get('date') or 'Tarih belirtilmemiş'}  |  {item.get('league') or 'Lig belirtilmemiş'}  |  ID: {item['id']}": item
+            for item in fixtures
+        }
+        labels = list(options)
+        selected_label = st.selectbox("Bulunan karşılaşmalar", labels)
+        selected = options[selected_label]
+        if st.button("MAÇI SEÇ VE ORANLARI GETİR", type="primary"):
+            with st.spinner("GitHub arşivindeki consensus oranları okunuyor..."):
+                try:
+                    markets = backend.get_archived_market_odds(selected["id"], selected.get("archive_type", "upcoming"))
+                    st.session_state["selected_fixture_id"] = selected["id"]
+                    st.session_state["selected_fixture"] = selected
+                    st.session_state["current_markets"] = markets
+                    st.session_state.pop("historical_results", None)
+                except backend.BSDAPIError as exc:
+                    st.error(str(exc))
+
+current_markets = st.session_state.get("current_markets")
+selected_fixture = st.session_state.get("selected_fixture")
+if current_markets is not None and selected_fixture:
+    with st.container(border=True):
+        st.markdown("#### 03 · Maçın mevcut pazarları")
+        st.write(f"**{selected_fixture['home_team']} – {selected_fixture['away_team']}**")
+        st.caption(f"{selected_fixture.get('date') or ''} · {selected_fixture.get('league') or ''} · {'Geçmiş arşiv / açılış oranları' if selected_fixture.get('archive_type') == 'historical' else 'Yaklaşan maç arşivi / güncel oranlar'}")
+        current_rows = []
+        for item in current_markets.values():
+            current_rows.append({
+                "Pazar": item["market"],
+                "Periyot": item["period"],
+                "Çizgi": item.get("line") if item.get("line") is not None else "—",
+                "Seçim": item["outcome"],
+                "Oran": round(item["price"], 3),
+            })
+        st.metric("Kullanılabilir pazar seçimi", len(current_rows))
+        if current_rows:
+            st.dataframe(current_rows, use_container_width=True, hide_index=True)
+            st.caption("Kaynak: BSD consensus. Her satır bir pazar + seçim + varsa çizgi/periyot kombinasyonudur.")
+        else:
+            st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
+        if st.button("TÜM PAZARLARLA GEÇMİŞ MAÇLARI KARŞILAŞTIR  →", type="primary", use_container_width=True, disabled=not bool(current_markets)):
+            with st.spinner("Tüm pazarlar tarihsel açılış oranlarıyla karşılaştırılıyor..."):
+                ranked, stats = backend.rank_historical_market_matches(current_markets)
+                st.session_state["historical_results"] = ranked
+                st.session_state["historical_stats"] = stats
+                st.session_state["searched_market_count"] = len(current_markets)
+
+def _score_result(home, away):
+    """Return 1/X/2 for a score pair, or None when either score is missing."""
+    try:
+        home_goals, away_goals = int(home), int(away)
+    except (TypeError, ValueError):
+        return None
+    if home_goals > away_goals:
+        return "1"
+    if home_goals < away_goals:
+        return "2"
+    return "X"
+
+
+if "historical_results" in st.session_state:
+    matches = st.session_state["historical_results"]
+    stats = st.session_state.get("historical_stats", {})
+    searched_count = st.session_state.get("searched_market_count", 0)
+    with st.container(border=True):
+        st.markdown("#### 04 · Benzerlik sırasına göre geçmiş maçlar")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Listelenen maç", len(matches))
+        m2.metric("Karşılaştırılan seçim", searched_count)
+        m3.metric("İndekslenen geçmiş maç", f"{stats.get('indexed', 0):,}")
+        if matches:
+            # Restore the historical-results home-team and date-range filters.
+            home_teams = sorted({
+                str(item.get("home_team")).strip()
+                for item in matches
+                if item.get("home_team")
+            }, key=str.casefold)
+            home_filter = st.selectbox(
+                "Ev sahibi filtresi",
+                ["Tüm ev sahipleri"] + home_teams,
+                key="historical_results_home_filter",
+            )
+
+            match_dates = [
+                match_date(item.get("date"))
+                for item in matches
+                if match_date(item.get("date")) is not None
+            ]
+            date_range = st.date_input(
+                "Maç tarihi aralığı",
+                value=(
+                    min(match_dates) if match_dates else date.today(),
+                    max(match_dates) if match_dates else date.today(),
+                ),
+                key="historical_results_date_range",
+            )
+            if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
+                filter_start, filter_end = date_range
+            elif isinstance(date_range, (tuple, list)) and len(date_range) == 1:
+                filter_start = filter_end = date_range[0]
+            else:
+                filter_start = filter_end = date_range
+
+            filtered_matches = []
+            for item in matches:
+                if home_filter != "Tüm ev sahipleri" and str(item.get("home_team") or "").strip() != home_filter:
+                    continue
+                item_date = match_date(item.get("date"))
+                if item_date is not None and (item_date < filter_start or item_date > filter_end):
+                    continue
+                if item_date is None and match_dates:
+                    continue
+                filtered_matches.append(item)
+
+            st.caption(f"Filtre sonucu: {len(filtered_matches)} / {len(matches)} maç")
+            table_rows = []
+            for rank, item in enumerate(filtered_matches, start=1):
+                table_rows.append({
+                    "Sıra": rank,
+                    "Benzerlik": f"{item['similarity_pct']:.1f}%",
+                    "Eşleşen seçim": f"{item['matched_selections']}/{item['total_selections']}",
+                    "Pazar kapsamı": f"{item['coverage_pct']:.1f}%",
+                    "Tarih": item.get("date") or "—",
+                    "Lig": item.get("league") or "—",
+                    "Ev sahibi": item.get("home_team") or "—",
+                    "Deplasman": item.get("away_team") or "—",
+                    "İY Skoru": (
+                        f"{item.get('half_time_home_score')}–{item.get('half_time_away_score')}"
+                        if item.get("half_time_home_score") is not None and item.get("half_time_away_score") is not None
+                        else "—"
+                    ),
+                    "MS Skoru": (
+                        f"{item.get('home_score')}–{item.get('away_score')}"
+                        if item.get("home_score") is not None and item.get("away_score") is not None
+                        else "—"
+                    ),
+                    "HT/FT": (
+                        f"{_score_result(item.get('half_time_home_score'), item.get('half_time_away_score'))}/"
+                        f"{_score_result(item.get('home_score'), item.get('away_score'))}"
+                        if _score_result(item.get("half_time_home_score"), item.get("half_time_away_score"))
+                        and _score_result(item.get("home_score"), item.get("away_score"))
+                        else "—"
+                    ),
+                })
+            st.dataframe(table_rows, use_container_width=True, hide_index=True)
+        else:
+            st.info("Arşivde karşılaştırılabilir geçmiş pazar oranı bulunamadı.")
+        st.caption(
+            f"Arşiv taraması: {stats.get('events_seen', 0):,} maç · "
+            f"İndekse alınan: {stats.get('indexed', 0):,} maç · "
+            f"Toplam açılış pazar seçimi: {stats.get('market_selections', 0):,}. "
+            "Benzerlik; eşleşen seçimlerin oran farkı ve bulunmayan pazarların sıfır katkısı üzerinden hesaplanır."
+        )
+
+
+with st.container(border=True):
+    st.markdown("#### 05 · Tüm pazarlar oran tablosu")
+    st.caption("GitHub arşivindeki maçlar ve tüm açılış/kapanış oranları. Referans maç seçildiğinde aynı pazarlar karşılaştırılır; tüm karşılaştırılabilir maçlar eşleşme yüzdesine göre sıralanır.")
+    with st.spinner("Arşivdeki tüm pazar oranları tabloya hazırlanıyor..."):
+        market_matches, market_stats = backend.historical_market_index()
+
+    if not market_matches:
+        st.info("Açılış oranı bulunan geçmiş maç henüz indekslenmemiş.")
+    else:
+        import hashlib
+        import re
+        from decimal import Decimal, InvalidOperation
+
+        def _market_column_label(identity, price_row):
+            identity_text = str(identity)
+            is_closing = identity_text.endswith("::closing")
+            base_identity = identity_text[:-len("::closing")] if is_closing else identity_text
+            price_type = "closing" if is_closing else "opening"
+            label_parts = [
+                str(price_row.get("market") or "Pazar"),
+                str(price_row.get("period") or "full_time"),
+            ]
+            if price_row.get("line") is not None:
+                label_parts.append(f"Çizgi {price_row['line']}")
+            label_parts.append(str(price_row.get("outcome") or "Seçim"))
+            label_parts.append("Açılış" if price_type == "opening" else "Kapanış")
+            identity_tag = hashlib.sha1(str(base_identity).encode("utf-8")).hexdigest()[:8]
+            label_parts.append(f"ID {identity_tag}")
+            return " | ".join(label_parts)
+
+        def _digit_signature(value):
+            """Normalize odds to three decimals and compare all digits as a multiset."""
+            try:
+                number = Decimal(str(value).strip().replace(",", "."))
+                if not number.is_finite() or number <= 1:
+                    return None
+                fixed = number.quantize(Decimal("0.001"))
+                digits = re.sub(r"\D", "", format(fixed, ".3f"))
+                return "".join(sorted(digits))
+            except (InvalidOperation, TypeError, ValueError):
+                return None
+
+        market_labels = {}
+        for match in market_matches:
+            for identity, price_row in match.get("markets", {}).items():
+                identity = str(identity)
+                market_labels[identity] = _market_column_label(identity, price_row)
+
+        reference_identity_prices = {}
+        reference_identity_labels = {}
+        reference_fixture_id = None
+        if current_markets is not None and selected_fixture:
+            reference_fixture_id = str(selected_fixture.get("id"))
+            archived_reference = next(
+                (match for match in market_matches
+                 if str(match.get("event_id", "")) == reference_fixture_id),
+                None,
+            )
+            reference_prices = (
+                archived_reference.get("markets", {})
+                if archived_reference
+                else {
+                    str(identity): {**item, "price_type": "opening"}
+                    for identity, item in current_markets.items()
+                }
+            )
+            for identity, item in reference_prices.items():
+                identity = str(identity)
+                try:
+                    price = float(item["price"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                reference_identity_prices[identity] = price
+                label = market_labels.get(identity) or _market_column_label(identity, item)
+                market_labels[identity] = label
+                reference_identity_labels[identity] = label
+
+        odds_columns = list(dict.fromkeys(market_labels.values()))
+        base_rows = []
+        for match in market_matches:
+            ht_home = match.get("half_time_home_score")
+            ht_away = match.get("half_time_away_score")
+            ft_home = match.get("home_score")
+            ft_away = match.get("away_score")
+
+            def _result_code(home_goals, away_goals):
+                if home_goals is None or away_goals is None:
+                    return None
+                if home_goals > away_goals:
+                    return "1"
+                if home_goals < away_goals:
+                    return "2"
+                return "X"
+
+            ht_score = f"{ht_home}–{ht_away}" if ht_home is not None and ht_away is not None else "—"
+            ft_score = f"{ft_home}–{ft_away}" if ft_home is not None and ft_away is not None else "—"
+            ht_result = _result_code(ht_home, ht_away)
+            ft_result = _result_code(ft_home, ft_away)
+            row = {
+                "Tarih": match.get("date") or "—",
+                "Lig": match.get("league") or "—",
+                "Ev sahibi": match.get("home_team") or "—",
+                "Deplasman": match.get("away_team") or "—",
+                "İY Skoru": ht_score,
+                "MS Skoru": ft_score,
+                "HT/FT": f"{ht_result}/{ft_result}" if ht_result and ft_result else "—",
+                "_event_id": str(match.get("event_id", "")),
+                "_market_prices_by_identity": {},
+            }
+            for identity, price_row in match.get("markets", {}).items():
+                identity = str(identity)
+                try:
+                    price = float(price_row["price"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                row[market_labels[identity]] = price
+                row["_market_prices_by_identity"][identity] = price
+            base_rows.append(row)
+
+        if reference_fixture_id and not any(r.get("_event_id") == reference_fixture_id for r in base_rows):
+            reference_row = {
+                "Tarih": selected_fixture.get("date") or "—",
+                "Lig": selected_fixture.get("league") or "—",
+                "Ev sahibi": selected_fixture.get("home_team") or "—",
+                "Deplasman": selected_fixture.get("away_team") or "—",
+                "İY Skoru": "—",
+                "MS Skoru": "—",
+                "HT/FT": "—",
+                "_event_id": reference_fixture_id,
+                "_market_prices_by_identity": dict(reference_identity_prices),
+            }
+            for identity, price in reference_identity_prices.items():
+                reference_row[reference_identity_labels[identity]] = price
+            base_rows.append(reference_row)
+
+        # --- Tarih ve skor filtreleri (yalnızca 05 bölümü) ---
+        def _is_reference_row(item):
+            return bool(reference_fixture_id and item.get("_event_id") == reference_fixture_id)
+
+        def _score_sort_key(text):
+            try:
+                home_goals, away_goals = str(text).replace("-", "–").split("–")
+                return (int(home_goals), int(away_goals))
+            except (TypeError, ValueError):
+                return (999, 999)
+
+        def _score_options(column):
+            return sorted(
+                {item.get(column) for item in base_rows if item.get(column) not in (None, "—")},
+                key=_score_sort_key,
+            )
+
+        _dated = [
+            match_date(item.get("Tarih")) for item in base_rows if not _is_reference_row(item)
+        ]
+        _dated = [d for d in _dated if d is not None]
+        _date_min = min(_dated) if _dated else None
+        _date_max = max(_dated) if _dated else None
+
+        flt_date, flt_ms, flt_ht = st.columns([1.2, 1, 1])
+        date_start = date_end = None
+        with flt_date:
+            if _date_min is not None:
+                picked_range = st.date_input(
+                    "Maç tarihi aralığı",
+                    value=(_date_min, _date_max),
+                    key=f"market_table_date_range_{_date_min}_{_date_max}",
+                )
+                if isinstance(picked_range, (tuple, list)) and len(picked_range) == 2:
+                    date_start, date_end = picked_range
+                elif isinstance(picked_range, (tuple, list)) and len(picked_range) == 1:
+                    date_start = date_end = picked_range[0]
+                else:
+                    date_start = date_end = picked_range
+            else:
+                st.caption("Tarih bilgisi olan maç yok.")
+        with flt_ms:
+            ms_selected = st.multiselect(
+                "MS skoru (boş = tümü)", _score_options("MS Skoru"), key="market_table_ms_score"
+            )
+        with flt_ht:
+            ht_selected = st.multiselect(
+                "İY skoru (boş = tümü)", _score_options("İY Skoru"), key="market_table_ht_score"
+            )
+
+        _date_filter_active = (
+            date_start is not None and (date_start, date_end) != (_date_min, _date_max)
+        )
+
+        def _passes_filters(item):
+            if _date_filter_active:
+                item_date = match_date(item.get("Tarih"))
+                if item_date is None or item_date < date_start or item_date > date_end:
+                    return False
+            if ms_selected and item.get("MS Skoru") not in ms_selected:
+                return False
+            if ht_selected and item.get("İY Skoru") not in ht_selected:
+                return False
+            return True
+
+        _rows_before_filters = len(base_rows)
+        base_rows = [item for item in base_rows if _is_reference_row(item) or _passes_filters(item)]
+        if _date_filter_active or ms_selected or ht_selected:
+            st.caption(
+                f"Tarih/skor filtresi: {len(base_rows):,} / {_rows_before_filters:,} maç kaldı "
+                "(referans maç her zaman listede kalır)."
+            )
+
+        reference_signatures = {
+            identity: _digit_signature(price)
+            for identity, price in reference_identity_prices.items()
+        }
+        comparison_rows = []
+        highlight_flags = []
+        for source_row in base_rows:
+            is_reference = bool(
+                reference_fixture_id
+                and source_row.get("_event_id") == reference_fixture_id
+            )
+            row = {key: value for key, value in source_row.items() if not key.startswith("_")}
+            row_match_flags = {}
+            if reference_identity_prices:
+                matched = 0
+                comparable = 0
+                candidate_prices = source_row.get("_market_prices_by_identity", {})
+                for identity, target_signature in reference_signatures.items():
+                    if target_signature is None:
+                        continue
+                    candidate_signature = _digit_signature(candidate_prices.get(identity))
+                    if candidate_signature is None:
+                        continue
+                    comparable += 1
+                    if candidate_signature == target_signature:
+                        matched += 1
+                        row_match_flags[reference_identity_labels[identity]] = True
+
+                if is_reference:
+                    row["Eşleşen pazar"] = None
+                    row["Karşılaştırılan pazar"] = None
+                    row["Eşleşme %"] = None
+                elif comparable > 0:
+                    row["Eşleşen pazar"] = matched
+                    row["Karşılaştırılan pazar"] = comparable
+                    row["Eşleşme %"] = matched / comparable
+                else:
+                    # No comparable market: this match is not part of the comparison set.
+                    continue
+            comparison_rows.append((is_reference, matched if reference_identity_prices and not is_reference else 0,
+                                    comparable if reference_identity_prices and not is_reference else 0,
+                                    row, row_match_flags))
+
+        if reference_identity_prices:
+            comparison_rows.sort(
+                key=lambda item: (
+                    0 if item[0] else 1,
+                    -(item[1] / item[2]) if item[2] else 0,
+                    -item[1],
+                    str(item[3].get("Tarih") or ""),
+                )
+            )
+            st.caption(
+                f"Referans: {selected_fixture.get('home_team')} – {selected_fixture.get('away_team')} · "
+                f"{len(reference_identity_prices):,} referans pazarı · "
+                f"{max(0, len(comparison_rows) - 1):,} karşılaştırılabilir maç. "
+                "Sıralama: eşleşme yüzdesi azalan, eşleşen pazar sayısı azalan. "
+                "Eşleşme yüzdesi = eşleşen pazar / karşılaştırılabilen pazar. "
+                "Sıfır eşleşmeli maçlar da listelenir; karşılaştırılabilir pazarı olmayan maçlar dışarıda kalır."
+            )
+            st.caption("Renkler: SARI satır = referans maç · YEŞİL hücre = referansla rakam permütasyonu eşleşen pazar.")
+            ctl_pct, ctl_cmp, ctl_limit = st.columns(3)
+            min_match_pct = ctl_pct.slider(
+                "Minimum eşleşme %", min_value=0, max_value=100, value=0, step=5,
+                key="market_table_min_match_pct",
+            )
+            min_comparable = ctl_cmp.number_input(
+                "Minimum karşılaştırılan pazar", min_value=0, max_value=2000, value=0, step=1,
+                key="market_table_min_comparable",
+            )
+            row_limit = ctl_limit.number_input(
+                "Tabloda gösterilecek maç sayısı", min_value=10, max_value=5000, value=200, step=50,
+                key="market_table_row_limit",
+            )
+            _before_filter = max(0, len(comparison_rows) - 1)
+            comparison_rows = [
+                item for item in comparison_rows
+                if item[0] or ((item[1] / item[2]) * 100 >= min_match_pct and item[2] >= min_comparable)
+            ]
+            _after_filter = max(0, len(comparison_rows) - 1)
+            comparison_rows = comparison_rows[: int(row_limit) + 1]
+            st.caption(
+                f"Filtre sonrası {_after_filter:,} / {_before_filter:,} maç · "
+                f"tabloda gösterilen: {max(0, len(comparison_rows) - 1):,} maç (+ referans)."
+            )
+        else:
+            comparison_rows.sort(key=lambda item: str(item[3].get("Tarih") or ""))
+            st.caption(
+                f"{len(comparison_rows):,} maç · {len(odds_columns):,} farklı pazar sütunu. "
+                "Karşılaştırma için üst bölümden referans maçı seçip oranlarını getir."
+            )
+
+        visible_rows = []
+        highlight_flags = []
+        for is_reference, matched, comparable, row, row_match_flags in comparison_rows:
+            row["Sıra"] = len(visible_rows) + 1
+            # Keep the metadata first, then every odds column in archive insertion order.
+            ordered = {
+                key: row.get(key)
+                for key in ["Sıra", "Tarih", "Lig", "Ev sahibi", "Deplasman",
+                            "İY Skoru", "MS Skoru", "HT/FT"]
+            }
+            for column in odds_columns:
+                ordered[column] = row.get(column)
+            if reference_identity_prices:
+                ordered["Eşleşen pazar"] = row.get("Eşleşen pazar")
+                ordered["Karşılaştırılan pazar"] = row.get("Karşılaştırılan pazar")
+                ordered["Eşleşme %"] = row.get("Eşleşme %")
+            visible_rows.append(ordered)
+            highlight_flags.append((is_reference, row_match_flags))
+
+        import pandas as pd
+        display_df = pd.DataFrame(visible_rows)
+        # Colour only section 05: yellow = reference row, green = matched market cells.
+        # Styler is capped by pandas (styler.render.max_elements), so raise the cap and
+        # fall back to the plain table if styling still fails.
+        import numpy as np
+
+        def _match_styles(frame):
+            grid = np.full(frame.shape, "", dtype=object)
+            col_index = {name: i for i, name in enumerate(frame.columns)}
+            for pos, (flag_is_reference, flags) in enumerate(highlight_flags):
+                if pos >= len(frame):
+                    break
+                if flag_is_reference:
+                    grid[pos, :] = "background-color: #fff2cc; color: #17263b; font-weight: 700"
+                    continue
+                for column_name in flags:
+                    idx = col_index.get(column_name)
+                    if idx is not None:
+                        grid[pos, idx] = "background-color: #c6efce; color: #0b4f2e; font-weight: 600"
+            return pd.DataFrame(grid, index=frame.index, columns=frame.columns)
+
+        try:
+            try:
+                pd.set_option("styler.render.max_elements", max(262144, int(display_df.size) + 1))
+            except Exception:
+                pass
+            styled_df = display_df.style.apply(_match_styles, axis=None)
+            if "Eşleşme %" in display_df.columns:
+                styled_df = styled_df.format({"Eşleşme %": "{:.1%}"}, na_rep="")
+            st.dataframe(styled_df, use_container_width=True, hide_index=True, height=560)
+        except Exception:
+            st.dataframe(display_df, use_container_width=True, hide_index=True, height=560)
+
+st.divider()
+st.markdown("#### Arşiv yönetimi")
+if st.button("ARŞİV İNDEKSİNİ YENİLE"):
+    with st.spinner("Arşiv dosyaları yeniden taranıyor..."):
+        backend.historical_index.cache_clear()
+        _, stats = backend.historical_index()
+    st.success(f"İndeks yenilendi. {stats.get('indexed', 0):,} maç indekslendi.")
+st.caption("BSD Analytics · Private archive · Consensus odds")
