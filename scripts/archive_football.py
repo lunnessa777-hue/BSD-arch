@@ -196,7 +196,11 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
             failures.append({"event": event, "error": "Event has no id"})
             continue
         odds_path = day_dir / "odds" / f"{event_id}.json.gz"
-        if odds_path.exists():
+        # Keep yesterday's archived odds fixed, but refresh today's odds
+        # on every scheduled run so newly available closing prices are captured.
+        event_date = str(get_value(event, "event_date", "date", "kickoff_at") or "")
+        is_current_archive_day = event_date[:10] == end.isoformat()
+        if odds_path.exists() and not is_current_archive_day:
             skipped.append(str(event_id))
             continue
         # Reuse odds from an earlier unsplit archive with the same date range.
