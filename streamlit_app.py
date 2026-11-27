@@ -358,9 +358,10 @@ with st.container(border=True):
         import hashlib
 
         def _market_column_label(identity, price_row):
-            base_identity, separator, price_type = str(identity).rpartition("|")
-            if not separator:
-                base_identity, price_type = str(identity), "opening"
+            identity_text = str(identity)
+            is_closing = identity_text.endswith("::closing")
+            base_identity = identity_text[:-len("::closing")] if is_closing else identity_text
+            price_type = "closing" if is_closing else "opening"
             label_parts = [
                 str(price_row.get("market") or "Pazar"),
                 str(price_row.get("period") or "full_time"),
@@ -394,7 +395,7 @@ with st.container(border=True):
                 reference_prices = archived_reference.get("markets", {})
             else:
                 reference_prices = {
-                    f"{identity}|opening": {**item, "price_type": "opening"}
+                    str(identity): {**item, "price_type": "opening"}
                     for identity, item in current_markets.items()
                 }
             for identity, item in reference_prices.items():
