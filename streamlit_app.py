@@ -457,7 +457,7 @@ with st.container(border=True):
             help="Birden fazla oranı virgül, boşluk veya noktalı virgülle yaz. Seçtiğin oran sütunlarındaki en yakın değerler üst sıralara çıkar.",
         )
         import re
-        odds_tokens = re.findall(r"\\d+(?:[.,]\\d+)?", searched_odds_text)
+        odds_tokens = re.findall(r"\d+(?:[.,]\d+)?", searched_odds_text)
         searched_odds = []
         invalid_odds_tokens = []
         for token in odds_tokens:
