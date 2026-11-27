@@ -125,14 +125,17 @@ with st.sidebar:
     st.divider()
     st.markdown("**WORKSPACE**")
     st.markdown("⌕ Historical Match Finder")
-    st.markdown("▦ Multi-market Similarity")
+    st.markdown('<a href="#multi-market-similarity" style="display:block;padding:0.55rem 0.65rem;border-radius:0.5rem;text-decoration:none;background:rgba(128,128,128,0.12);font-weight:600;">▦ Multi-market Similarity ↘</a>', unsafe_allow_html=True)
     st.divider()
     st.caption("PRIVATE DATA WORKSPACE")
     if st.button("ÇIKIŞ", use_container_width=True):
         st.session_state.clear()
         st.rerun()
 
+st.markdown('<div id="multi-market-similarity"></div>', unsafe_allow_html=True)
 st.markdown("### MATCH RESEARCH / ODDS COMPARISON")
+st.markdown("#### Multi-market Similarity")
+st.caption("Bir maç seçtikten sonra mevcut tüm pazar oranlarını geçmiş maçların açılış oranlarıyla birlikte karşılaştırabilir, benzerlik sırasına göre sonuçları görebilirsin. Önce aşağıdan ev sahibi ve deplasman takımlarını arat.")
 st.title("Historical Match Finder")
 st.caption("Bir maçı seç, mevcut tüm consensus pazarlarını geçmiş maçların açılış oranlarıyla karşılaştır ve benzerlik yüzdesine göre sırala.")
 
