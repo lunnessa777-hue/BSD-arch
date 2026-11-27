@@ -360,37 +360,39 @@ with st.container(border=True):
     if not market_matches:
         st.info("Açılış oranı bulunan geçmiş maç henüz indekslenmemiş.")
     else:
+        def _market_column_label(price_row):
+            label_parts = [
+                str(price_row.get("market") or "Pazar"),
+                str(price_row.get("period") or "full_time"),
+            ]
+            if price_row.get("line") is not None:
+                label_parts.append(f"Çizgi {price_row['line']}")
+            label_parts.append(str(price_row.get("outcome") or "Seçim"))
+            push_value = price_row.get("push")
+            if push_value not in (None, "", False):
+                label_parts.append(f"Push {push_value}")
+            return " | ".join(label_parts)
+
         market_labels = {}
         for match in market_matches:
             for identity, price_row in match.get("markets", {}).items():
-                label_parts = [
-                    str(price_row.get("market") or "Pazar"),
-                    str(price_row.get("period") or "full_time"),
-                ]
-                if price_row.get("line") is not None:
-                    label_parts.append(f"Çizgi {price_row['line']}")
-                label_parts.append(str(price_row.get("outcome") or "Seçim"))
-                market_labels[identity] = " | ".join(label_parts)
+                market_labels[str(identity)] = _market_column_label(price_row)
 
         reference_market_prices = {}
         reference_identity_prices = {}
+        reference_identity_labels = {}
         reference_fixture_id = None
         if current_markets is not None and selected_fixture:
             reference_fixture_id = str(selected_fixture.get("id"))
             for identity, item in current_markets.items():
-                label_parts = [
-                    str(item.get("market") or "Pazar"),
-                    str(item.get("period") or "full_time"),
-                ]
-                if item.get("line") is not None:
-                    label_parts.append(f"Çizgi {item['line']}")
-                label_parts.append(str(item.get("outcome") or "Seçim"))
-                label = " | ".join(label_parts)
-                reference_market_prices[label] = float(item["price"])
-                reference_identity_prices[str(identity)] = float(item["price"])
-                market_labels.setdefault(str(identity), label)
+                identity = str(identity)
+                label = _market_column_label(item)
+                reference_market_prices[identity] = float(item["price"])
+                reference_identity_prices[identity] = float(item["price"])
+                reference_identity_labels[identity] = label
+                market_labels.setdefault(identity, label)
 
-        odds_columns = sorted(set(market_labels.values()) | set(reference_market_prices), key=str.casefold)
+        odds_columns = sorted(set(market_labels.values()) | set(reference_identity_labels.values()), key=str.casefold)
         base_rows = []
         for match in market_matches:
             ht_home = match.get("half_time_home_score")
@@ -424,8 +426,9 @@ with st.container(border=True):
             }
             row["_market_prices_by_identity"] = {}
             for identity, price_row in match.get("markets", {}).items():
+                identity = str(identity)
                 row[market_labels[identity]] = round(float(price_row["price"]), 3)
-                row["_market_prices_by_identity"][str(identity)] = float(price_row["price"])
+                row["_market_prices_by_identity"][identity] = float(price_row["price"])
             base_rows.append(row)
 
         if reference_fixture_id and not any(r.get("_event_id") == reference_fixture_id for r in base_rows):
@@ -441,8 +444,8 @@ with st.container(border=True):
                 "_event_id": reference_fixture_id,
             }
             reference_row["_market_prices_by_identity"] = dict(reference_identity_prices)
-            for label, price in reference_market_prices.items():
-                reference_row[label] = round(price, 3)
+            for identity, price in reference_market_prices.items():
+                reference_row[reference_identity_labels[identity]] = round(price, 3)
             base_rows.append(reference_row)
 
         # Per-row all-history similarity is intentionally not calculated at page load;
@@ -488,7 +491,7 @@ with st.container(border=True):
 
         if reference_fixture_id and st.session_state.get("_market_table_reference_id") != reference_fixture_id:
             st.session_state["market_table_odds_columns"] = [
-                label for label in reference_market_prices if label in odds_columns
+                label for label in reference_identity_labels.values() if label in odds_columns
             ]
             st.session_state["_market_table_reference_id"] = reference_fixture_id
 
@@ -553,7 +556,7 @@ with st.container(border=True):
                 comparable_market_count = 0
                 if reference_identity_prices:
                     selected_identities = [
-                        identity for identity, label in market_labels.items()
+                        identity for identity, label in reference_identity_labels.items()
                         if label in selected_odds_filters and identity in reference_patterns
                     ]
                     comparable_market_count = len(selected_identities)
