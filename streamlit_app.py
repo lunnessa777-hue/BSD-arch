@@ -592,23 +592,9 @@ with st.container(border=True):
 
         import pandas as pd
         display_df = pd.DataFrame(visible_rows)
-        if reference_identity_prices and not display_df.empty:
-            def _highlight_comparison_row(row):
-                is_reference, matched_flags = highlight_flags[row.name]
-                styles = []
-                for column in display_df.columns:
-                    if is_reference:
-                        styles.append("background-color: #fff2cc; font-weight: bold;")
-                    elif matched_flags.get(column):
-                        styles.append("background-color: #c6efce;")
-                    else:
-                        styles.append("")
-                return styles
-
-            styled_df = display_df.style.apply(_highlight_comparison_row, axis=1)
-            st.dataframe(styled_df, use_container_width=True, hide_index=True, height=560)
-        else:
-            st.dataframe(display_df, use_container_width=True, hide_index=True, height=560)
+        # Render a plain DataFrame for compatibility across Streamlit/Pandas versions.
+        # Per-cell Pandas Styler rendering can raise StreamlitAPIException in Cloud.
+        st.dataframe(display_df, use_container_width=True, hide_index=True, height=560)
 
 st.divider()
 st.markdown("#### Arşiv yönetimi")
