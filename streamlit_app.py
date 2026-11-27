@@ -360,7 +360,9 @@ with st.container(border=True):
     if not market_matches:
         st.info("Açılış oranı bulunan geçmiş maç henüz indekslenmemiş.")
     else:
-        def _market_column_label(price_row):
+        import hashlib
+
+        def _market_column_label(identity, price_row):
             label_parts = [
                 str(price_row.get("market") or "Pazar"),
                 str(price_row.get("period") or "full_time"),
@@ -368,15 +370,17 @@ with st.container(border=True):
             if price_row.get("line") is not None:
                 label_parts.append(f"Çizgi {price_row['line']}")
             label_parts.append(str(price_row.get("outcome") or "Seçim"))
-            push_value = price_row.get("push")
-            if push_value not in (None, "", False):
-                label_parts.append(f"Push {push_value}")
+            # Identity suffix guarantees one visible selector label per exact
+            # market/period/line/outcome/push identity, even when display names collide.
+            identity_tag = hashlib.sha1(str(identity).encode("utf-8")).hexdigest()[:8]
+            label_parts.append(f"ID {identity_tag}")
             return " | ".join(label_parts)
 
         market_labels = {}
         for match in market_matches:
             for identity, price_row in match.get("markets", {}).items():
-                market_labels[str(identity)] = _market_column_label(price_row)
+                identity = str(identity)
+                market_labels[identity] = _market_column_label(identity, price_row)
 
         reference_market_prices = {}
         reference_identity_prices = {}
@@ -386,13 +390,15 @@ with st.container(border=True):
             reference_fixture_id = str(selected_fixture.get("id"))
             for identity, item in current_markets.items():
                 identity = str(identity)
-                label = _market_column_label(item)
                 reference_market_prices[identity] = float(item["price"])
                 reference_identity_prices[identity] = float(item["price"])
+                # Reuse the archive label for this identity when available so
+                # the selected UI column maps back to exactly one identity.
+                label = market_labels.get(identity) or _market_column_label(identity, item)
+                market_labels[identity] = label
                 reference_identity_labels[identity] = label
-                market_labels.setdefault(identity, label)
 
-        odds_columns = sorted(set(market_labels.values()) | set(reference_identity_labels.values()), key=str.casefold)
+        odds_columns = sorted(set(market_labels.values()), key=str.casefold)
         base_rows = []
         for match in market_matches:
             ht_home = match.get("half_time_home_score")
