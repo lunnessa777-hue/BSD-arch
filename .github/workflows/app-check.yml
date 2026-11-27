@@ -46,8 +46,9 @@ jobs:
           test -s templates/login.html
           test -s static/app.js
           test -s static/style.css
-      - name: Test password gate
+      - name: Test password gate and archive-only API guard
         env:
+          BSD_API_DISABLED: "1"
           BSD_APP_PASSWORD: ci-test-password
           BSD_SESSION_SECRET: ci-test-session-secret
         run: |
@@ -66,6 +67,11 @@ jobs:
           assert client.post("/login", data={"csrf_token": token, "password": "ci-test-password"}).status_code == 302
           assert client.get("/").status_code == 200
           assert client.get("/api/health").status_code == 200
+          try:
+              webapp.api_get("events/")
+              raise AssertionError("BSD API access should be disabled in the archive app.")
+          except webapp.BSDAPIError as exc:
+              assert "devre dışı" in str(exc)
           assert client.post("/logout").status_code == 302
           assert client.get("/").status_code == 302
           print("Password gate checks passed.")
