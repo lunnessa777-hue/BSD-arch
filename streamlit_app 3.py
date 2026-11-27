@@ -726,6 +726,55 @@ with st.container(border=True):
         else:
             shown_odds_columns = list(odds_columns)
 
+        # 05 · Tüm pazarlar tablosunda pazar adı ve oran üzerinden görüntü filtresi.
+        search_col, odds_col = st.columns([2, 1])
+        with search_col:
+            market_search = st.text_input(
+                "Aranacak pazar",
+                placeholder="Örn. Match Winner, Over 2.5, Both Teams To Score",
+                key="market_table_market_search",
+            ).strip().casefold()
+        with odds_col:
+            odds_search_raw = st.text_input(
+                "Oran",
+                placeholder="Örn. 1,85",
+                key="market_table_odds_search",
+            ).strip()
+
+        if market_search:
+            shown_odds_columns = [
+                column for column in shown_odds_columns
+                if market_search in str(column).casefold()
+            ]
+
+        odds_search_value = None
+        if odds_search_raw:
+            try:
+                odds_search_value = float(Decimal(odds_search_raw.replace(",", ".")))
+                if not (odds_search_value > 1 and odds_search_value < float("inf")):
+                    raise ValueError
+            except (InvalidOperation, TypeError, ValueError):
+                st.warning("Oran alanına 1'den büyük geçerli bir oran gir. Örnek: 1,85")
+                odds_search_value = None
+
+        if market_search or odds_search_value is not None:
+            _rows_before_market_search = len(comparison_rows)
+            if odds_search_value is not None:
+                comparison_rows = [
+                    item for item in comparison_rows
+                    if item[0] or any(
+                        item[3].get(column) is not None
+                        and _same_odds(item[3].get(column), odds_search_value)
+                        for column in shown_odds_columns
+                    )
+                ]
+            st.caption(
+                f"Pazar/oran araması: {len(shown_odds_columns):,} pazar sütunu · "
+                f"{len(comparison_rows):,}/{_rows_before_market_search:,} maç"
+            )
+        if market_search and not shown_odds_columns:
+            st.info("Aradığın ifadeyle eşleşen bir pazar sütunu bulunamadı.")
+
         visible_rows = []
         highlight_flags = []
         for is_reference, matched, comparable, row, row_match_flags in comparison_rows:
