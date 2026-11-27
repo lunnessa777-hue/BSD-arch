@@ -443,41 +443,28 @@ with st.container(border=True):
             key="market_table_scores",
         )
 
-        selected_odds_filters = st.multiselect(
-            "Filtrelenecek oran sütunları",
-            odds_columns,
-            default=[],
-            key="market_table_odds_columns",
-            help="Seçtiğin her oran sütunu için bağımsız minimum ve maksimum oran belirleyebilirsin.",
+        searched_odds_text = st.text_input(
+            "Aranacak oranlar",
+            placeholder="Örn. 1.85 2.10 2.75 3.40",
+            key="market_table_searched_odds",
+            help="Birden fazla oranı virgül, boşluk veya noktalı virgülle yaz. Maçlar bu değerlere yakınlıklarına göre sıralanır.",
         )
-        odds_ranges = {}
-        if selected_odds_filters:
-            with st.expander("Seçilen oran sütunlarının aralıklarını ayarla", expanded=True):
-                st.caption("Birden fazla oran filtresi birlikte uygulanır. Seçilen sütunda oranı bulunmayan maç sonuçlara alınmaz.")
-                for filter_index, odds_column in enumerate(selected_odds_filters):
-                    st.markdown(f"**{odds_column}**")
-                    min_col, max_col = st.columns(2)
-                    with min_col:
-                        lower = st.number_input(
-                            "Minimum oran",
-                            min_value=1.001,
-                            value=1.001,
-                            step=0.05,
-                            key=f"market_odds_min_{filter_index}",
-                        )
-                    with max_col:
-                        upper = st.number_input(
-                            "Maksimum oran",
-                            min_value=1.001,
-                            value=100.0,
-                            step=0.5,
-                            key=f"market_odds_max_{filter_index}",
-                        )
-                    odds_ranges[odds_column] = (lower, upper)
+        import re
+        odds_tokens = re.findall(r"\\d+(?:[.,]\\d+)?", searched_odds_text)
+        searched_odds = []
+        invalid_odds_tokens = []
+        for token in odds_tokens:
+            try:
+                value = float(token.replace(",", "."))
+                if value < 1.001:
+                    invalid_odds_tokens.append(token)
+                else:
+                    searched_odds.append(value)
+            except ValueError:
+                invalid_odds_tokens.append(token)
 
         filtered_rows = []
-        invalid_odds_range = any(upper < lower for lower, upper in odds_ranges.values())
-        if not invalid_odds_range and date_from <= date_to:
+        if date_from <= date_to:
             selected_home_keys = {name.casefold() for name in selected_home_teams}
             selected_away_keys = {name.casefold() for name in selected_away_teams}
             for row in base_rows:
@@ -487,33 +474,51 @@ with st.container(border=True):
                 if selected_scores and row["MS Skoru"] not in selected_scores:
                     continue
 
-                odds_match = True
-                for odds_column, (lower, upper) in odds_ranges.items():
-                    price = row.get(odds_column)
-                    if price is None or price < lower or price > upper:
-                        odds_match = False
-                        break
-                if not odds_match:
-                    continue
+                row_prices = [
+                    float(row[column])
+                    for column in odds_columns
+                    if row.get(column) is not None
+                ]
+                if searched_odds:
+                    # For each requested target, find the closest available market price.
+                    # The mean absolute difference ranks matches; lower is better.
+                    distances = [
+                        min(abs(price - target) for price in row_prices)
+                        for target in searched_odds
+                    ] if row_prices else [float("inf")]
+                    odds_distance = sum(distances) / len(distances)
+                    matched_targets = sum(distance <= 0.03 for distance in distances)
+                else:
+                    odds_distance = 0.0
+                    matched_targets = 0
 
                 home_pinned = row["Ev sahibi"].casefold() in selected_home_keys
                 away_pinned = row["Deplasman"].casefold() in selected_away_keys
                 display_row = {k: v for k, v in row.items() if not k.startswith("_")}
                 display_row["_pin_priority"] = 0 if (home_pinned or away_pinned) else 1
+                display_row["_odds_distance"] = odds_distance
+                display_row["_matched_targets"] = matched_targets
                 filtered_rows.append(display_row)
 
-        if invalid_odds_range:
-            st.warning("Bir veya daha fazla oran sütununda maksimum oran minimum orandan küçük olamaz.")
-        elif date_from > date_to:
+        if invalid_odds_tokens:
+            st.warning(
+                "1.001'den küçük veya geçersiz oranlar dikkate alınmadı: "
+                + ", ".join(invalid_odds_tokens)
+            )
+        if date_from > date_to:
             st.warning("Başlangıç tarihi bitiş tarihinden sonra olamaz.")
 
         filtered_rows.sort(
-            key=lambda row: (row["_pin_priority"], str(row.get("Tarih") or "")),
-            reverse=False,
+            key=lambda row: (
+                row["_odds_distance"],
+                -row["_matched_targets"],
+                row["_pin_priority"],
+                str(row.get("Tarih") or ""),
+            ),
         )
         pinned_count = sum(1 for row in filtered_rows if row["_pin_priority"] == 0)
         visible_rows = [
-            {k: v for k, v in row.items() if k != "_pin_priority"}
+            {k: v for k, v in row.items() if not k.startswith("_")}
             for row in filtered_rows
         ]
 
@@ -521,7 +526,9 @@ with st.container(border=True):
         display_df = pd.DataFrame(visible_rows)
         st.caption(
             f"{len(visible_rows):,} maç · {len(odds_columns):,} farklı pazar sütunu · "
-            f"Üste sabitlenen: {pinned_count:,} · Yalnızca açılış oranları"
+            f"Üste sabitlenen: {pinned_count:,} · "
+            + (f"Aranan oranlara en yakın ortalama fark: {filtered_rows[0]['_odds_distance']:.3f} · " if searched_odds and filtered_rows else "")
+            + "Yalnızca açılış oranları"
         )
         st.dataframe(
             display_df,
