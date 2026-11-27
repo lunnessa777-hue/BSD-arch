@@ -443,14 +443,21 @@ with st.container(border=True):
             key="market_table_scores",
         )
 
+        selected_odds_filters = st.multiselect(
+            "Filtrelenecek oran sütunları",
+            odds_columns,
+            default=[],
+            key="market_table_odds_columns",
+            help="Önce karşılaştırmak istediğin oran sütunlarını seç. Aranacak oranlar bu sütunlarda aranır.",
+        )
         searched_odds_text = st.text_input(
             "Aranacak oranlar",
-            placeholder="Örn. 1.85 2.10 2.75 3.40",
+            placeholder="Örn. 1.85, 2.10, 2.75, 3.40",
             key="market_table_searched_odds",
-            help="Birden fazla oranı virgül, boşluk veya noktalı virgülle yaz. Maçlar bu değerlere yakınlıklarına göre sıralanır.",
+            help="Birden fazla oranı virgül, boşluk veya noktalı virgülle yaz. Seçtiğin oran sütunlarındaki en yakın değerler üst sıralara çıkar.",
         )
         import re
-        odds_tokens = re.findall(r"\d+(?:[.,]\d+)?", searched_odds_text)
+        odds_tokens = re.findall(r"\\d+(?:[.,]\\d+)?", searched_odds_text)
         searched_odds = []
         invalid_odds_tokens = []
         for token in odds_tokens:
@@ -476,7 +483,7 @@ with st.container(border=True):
 
                 row_prices = [
                     float(row[column])
-                    for column in odds_columns
+                    for column in selected_odds_filters
                     if row.get(column) is not None
                 ]
                 if searched_odds:
@@ -510,8 +517,8 @@ with st.container(border=True):
 
         filtered_rows.sort(
             key=lambda row: (
-                row["_odds_distance"],
-                -row["_matched_targets"],
+                row["_odds_distance"] if searched_odds and selected_odds_filters else 0.0,
+                -row["_matched_targets"] if searched_odds and selected_odds_filters else 0,
                 row["_pin_priority"],
                 str(row.get("Tarih") or ""),
             ),
