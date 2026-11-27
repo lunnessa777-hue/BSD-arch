@@ -655,17 +655,22 @@ with st.container(border=True):
                 ["En çok yeşil (eşleşen pazar) → az", "Eşleşme % yüksek → düşük"],
                 key="market_table_sort_mode",
             )
-            _team_pool = [item for item in comparison_rows if not item[0] and item[1] > 0]
-            _home_names = sorted(
-                {str(item[3].get("Ev sahibi")).strip() for item in _team_pool
-                 if item[3].get("Ev sahibi") not in (None, "—")},
-                key=str.casefold,
-            )
-            _away_names = sorted(
-                {str(item[3].get("Deplasman")).strip() for item in _team_pool
-                 if item[3].get("Deplasman") not in (None, "—")},
-                key=str.casefold,
-            )
+            # Takım listeleri arşivdeki TÜM maçlardan (referans maçın takımları dahil) gelir;
+            # referans maçın takımı listenin en başında yer alır.
+            def _team_names(column, reference_name):
+                names = sorted(
+                    {str(item.get(column)).strip() for item in base_rows
+                     if item.get(column) not in (None, "—", "")},
+                    key=str.casefold,
+                )
+                reference_name = str(reference_name or "").strip()
+                if reference_name in names:
+                    names.remove(reference_name)
+                    names.insert(0, reference_name)
+                return names
+
+            _home_names = _team_names("Ev sahibi", selected_fixture.get("home_team"))
+            _away_names = _team_names("Deplasman", selected_fixture.get("away_team"))
             home_team_pick = ctl_home.selectbox(
                 "Ev sahibi takım (sadece evde oynadığı maçlar)",
                 ["Tümü"] + _home_names,
@@ -686,6 +691,8 @@ with st.container(border=True):
                 )
             ]
             _after_filter = max(0, len(comparison_rows) - 1)
+            if (home_team_pick != "Tümü" or away_team_pick != "Tümü") and _after_filter == 0:
+                st.info("Seçtiğin takım için eşleşmesi olan (yeşil hücreli) maç bulunamadı; yalnızca referans maç gösteriliyor.")
             if sort_mode.startswith("En çok yeşil"):
                 # Önce yeşil (eşleşen pazar) sayısı, eşitlikte eşleşme yüzdesi.
                 comparison_rows.sort(
