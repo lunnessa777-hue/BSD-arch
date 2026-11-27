@@ -140,7 +140,7 @@ with st.container(border=True):
     left, right = st.columns(2)
     team_catalog = backend.archived_team_names()
     with left:
-        home_name = st.text_input("EV SAHİBİ TAKIM", placeholder="Örn. Arsenal", key="home_team")
+        home_name = st.text_input("EV SAHİBİ TAKIM", value="Sporting CP", placeholder="Örn. Arsenal", key="home_team")
         home_q = backend.norm_name(home_name)
         home_options = [name for name in team_catalog if home_q and home_q in backend.norm_name(name)][:12]
         if home_options:
@@ -148,7 +148,7 @@ with st.container(border=True):
             if home_pick != "— Yazdığım adı kullan —":
                 home_name = home_pick
     with right:
-        away_name = st.text_input("DEPLASMAN TAKIMI", placeholder="Örn. Chelsea", key="away_team")
+        away_name = st.text_input("DEPLASMAN TAKIMI", value="Manchester United", placeholder="Örn. Chelsea", key="away_team")
         away_q = backend.norm_name(away_name)
         away_options = [name for name in team_catalog if away_q and away_q in backend.norm_name(name)][:12]
         if away_options:
