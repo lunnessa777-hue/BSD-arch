@@ -171,8 +171,13 @@ if find_clicked:
                 st.session_state["fixtures"] = backend.find_archived_fixtures(home_name.strip(), away_name.strip())
                 st.session_state["fixture_search_done"] = True
                 st.session_state.pop("selected_fixture_id", None)
+                st.session_state.pop("selected_fixture", None)
                 st.session_state.pop("current_markets", None)
                 st.session_state.pop("historical_results", None)
+                # Clear old independent team pins when the A/B search changes.
+                st.session_state["market_table_home_pin"] = []
+                st.session_state["market_table_away_pin"] = []
+                st.session_state.pop("_market_table_reference_id", None)
             except backend.BSDAPIError as exc:
                 st.error(str(exc))
 
@@ -570,18 +575,24 @@ with st.container(border=True):
                                 matched_targets += 1
                                 break
 
+                # A and B are an ordered pair: A must be the home team and B
+                # must be the away team. Never infer priority from A or B alone.
+                reference_home = str(selected_fixture.get("home_team") or "").strip().casefold() if reference_fixture_id and selected_fixture else ""
+                reference_away = str(selected_fixture.get("away_team") or "").strip().casefold() if reference_fixture_id and selected_fixture else ""
                 same_searched_pair = bool(
-                    selected_fixture
-                    and row["Ev sahibi"].casefold() == str(selected_fixture.get("home_team") or "").casefold()
-                    and row["Deplasman"].casefold() == str(selected_fixture.get("away_team") or "").casefold()
+                    reference_fixture_id
+                    and reference_home
+                    and reference_away
+                    and row["Ev sahibi"].strip().casefold() == reference_home
+                    and row["Deplasman"].strip().casefold() == reference_away
                 )
                 home_pinned = row["Ev sahibi"].casefold() in selected_home_keys
                 away_pinned = row["Deplasman"].casefold() in selected_away_keys
                 # With an A-vs-B reference fixture, prioritize that exact pairing only;
                 # other fixtures involving A or B alone must not receive priority.
-                manual_pin_priority = (
-                    0 if (home_pinned or away_pinned) else 1
-                ) if not reference_fixture_id else 1
+                # Independent home/away pin filters are disabled whenever an A/B
+                # reference fixture is active; only the exact A-home/B-away pair wins.
+                manual_pin_priority = 0 if (home_pinned or away_pinned) and not reference_fixture_id else 1
                 display_row = {k: v for k, v in row.items() if not k.startswith("_")}
                 display_row["_is_reference"] = is_reference
                 display_row["_pair_priority"] = 0 if same_searched_pair else 1
