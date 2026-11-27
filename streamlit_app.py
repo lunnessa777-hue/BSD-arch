@@ -163,16 +163,24 @@ if find_clicked:
     else:
         with st.spinner("GitHub arşivindeki yaklaşan ve geçmiş maçlar aranıyor..."):
             try:
-                st.session_state["fixtures"] = backend.find_archived_fixtures(home_name.strip(), away_name.strip())
+                found_fixtures = backend.find_archived_fixtures(home_name.strip(), away_name.strip())
+                st.session_state["fixtures"] = found_fixtures
                 st.session_state["fixture_search_done"] = True
                 st.session_state.pop("selected_fixture_id", None)
                 st.session_state.pop("selected_fixture", None)
                 st.session_state.pop("current_markets", None)
                 st.session_state.pop("historical_results", None)
-                # Clear old independent team pins when the A/B search changes.
-                st.session_state["market_table_home_pin"] = []
-                st.session_state["market_table_away_pin"] = []
                 st.session_state.pop("_market_table_reference_id", None)
+                # If the entered home/away pair identifies exactly one fixture,
+                # load its archived odds automatically; no second selection is needed.
+                if len(found_fixtures) == 1:
+                    only_fixture = found_fixtures[0]
+                    only_markets = backend.get_archived_market_odds(
+                        only_fixture["id"], only_fixture.get("archive_type", "upcoming")
+                    )
+                    st.session_state["selected_fixture_id"] = only_fixture["id"]
+                    st.session_state["selected_fixture"] = only_fixture
+                    st.session_state["current_markets"] = only_markets
             except backend.BSDAPIError as exc:
                 st.error(str(exc))
 
@@ -191,23 +199,38 @@ if st.session_state.get("fixture_search_done") and not fixtures:
             st.info(f"Not: API toplam {manifest.get('events_total_from_api', count):,} maç döndürdü; güvenlik sınırı nedeniyle yalnızca ilk {count:,} maç arşivlendi.")
 if fixtures:
     st.markdown("#### 02 · Arşivde bulunan maç")
-    options = {
-        f"{item['home_team']} – {item['away_team']}  |  {item.get('date') or 'Tarih belirtilmemiş'}  |  {item.get('league') or 'Lig belirtilmemiş'}  |  ID: {item['id']}": item
-        for item in fixtures
-    }
-    labels = list(options)
-    selected_label = st.selectbox("Bulunan karşılaşmalar", labels)
-    selected = options[selected_label]
-    if st.button("MAÇI SEÇ VE ORANLARI GETİR", type="primary"):
-        with st.spinner("GitHub arşivindeki consensus oranları okunuyor..."):
-            try:
-                markets = backend.get_archived_market_odds(selected["id"], selected.get("archive_type", "upcoming"))
-                st.session_state["selected_fixture_id"] = selected["id"]
-                st.session_state["selected_fixture"] = selected
-                st.session_state["current_markets"] = markets
-                st.session_state.pop("historical_results", None)
-            except backend.BSDAPIError as exc:
-                st.error(str(exc))
+    selected_fixture = st.session_state.get("selected_fixture")
+    current_markets_loaded = st.session_state.get("current_markets")
+    auto_loaded = bool(
+        len(fixtures) == 1
+        and selected_fixture
+        and str(selected_fixture.get("id")) == str(fixtures[0].get("id"))
+        and current_markets_loaded is not None
+    )
+    if auto_loaded:
+        st.success(
+            f"Tek maç bulundu ve oranları otomatik yüklendi: "
+            f"{selected_fixture['home_team']} – {selected_fixture['away_team']} "
+            f"· {selected_fixture.get('date') or 'Tarih belirtilmemiş'}"
+        )
+    else:
+        options = {
+            f"{item['home_team']} – {item['away_team']}  |  {item.get('date') or 'Tarih belirtilmemiş'}  |  {item.get('league') or 'Lig belirtilmemiş'}  |  ID: {item['id']}": item
+            for item in fixtures
+        }
+        labels = list(options)
+        selected_label = st.selectbox("Bulunan karşılaşmalar", labels)
+        selected = options[selected_label]
+        if st.button("MAÇI SEÇ VE ORANLARI GETİR", type="primary"):
+            with st.spinner("GitHub arşivindeki consensus oranları okunuyor..."):
+                try:
+                    markets = backend.get_archived_market_odds(selected["id"], selected.get("archive_type", "upcoming"))
+                    st.session_state["selected_fixture_id"] = selected["id"]
+                    st.session_state["selected_fixture"] = selected
+                    st.session_state["current_markets"] = markets
+                    st.session_state.pop("historical_results", None)
+                except backend.BSDAPIError as exc:
+                    st.error(str(exc))
 
 current_markets = st.session_state.get("current_markets")
 selected_fixture = st.session_state.get("selected_fixture")
