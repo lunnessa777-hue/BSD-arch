@@ -2,7 +2,7 @@ name: BSD football archive
 
 on:
   schedule:
-    - cron: "15 2 * * *"
+    - cron: "0 23 * * *"
   workflow_dispatch:
     inputs:
       start_date:
@@ -55,7 +55,7 @@ jobs:
           INPUT_END_DATE: ${{ inputs.end_date }}
         run: |
           if [[ "$EVENT_NAME" == "schedule" || -z "$INPUT_START_DATE" || -z "$INPUT_END_DATE" ]]; then
-            ARCHIVE_DATE="$(date -u -d 'yesterday' +%F)"
+            ARCHIVE_DATE="$(TZ=Europe/Istanbul date -d 'yesterday' +%F)"
             echo "start_date=$ARCHIVE_DATE" >> "$GITHUB_OUTPUT"
             echo "end_date=$ARCHIVE_DATE" >> "$GITHUB_OUTPUT"
           else
