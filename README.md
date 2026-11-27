@@ -4,16 +4,20 @@ Private BSD Football API v2 archive and BSD Analytics Historical Match Finder pr
 
 ## Archive automation
 
-The GitHub Actions workflow runs daily at **02:15 UTC**, collecting the previous UTC calendar day. Manual runs are also available under **Actions → BSD football archive → Run workflow**.
+The GitHub Actions workflow runs automatically every 5 hours at **00:00, 05:00, 10:00, 15:00, and 20:00 UTC** (03:00, 08:00, 13:00, 18:00, and 23:00 in Türkiye, UTC+3).
+
+Each scheduled run archives fixtures for **yesterday and today in the Europe/Istanbul calendar**. Today's odds are refreshed on each run; yesterday's existing odds files are retained rather than re-fetched. The Streamlit archive viewer reads the committed GitHub archive and does not call the BSD API. BSD API requests are made by the GitHub Actions collector only.
+
+Manual runs are also available under **Actions → BSD football archive → Run workflow**.
 
 Manual inputs:
-- UTC start and end dates (`YYYY-MM-DD`, inclusive).
+- Start and end dates (`YYYY-MM-DD`, inclusive; workflow input dates are passed directly to the collector).
 - `max_events` per chunk (default 1000; maximum 1000).
 - `chunk_days` initial chunk size (default 3); oversized chunks split automatically.
 
 Configure `BSD_API_KEY` under **Settings → Secrets and variables → Actions**. Never put the key in source files, workflow inputs, commits, frontend code, or chat.
 
-The collector writes compressed event and odds responses plus per-chunk manifests and a run manifest. Partial results are committed when collection fails, and the workflow is then marked failed for investigation.
+The collector writes compressed event and odds responses plus per-chunk manifests and a run manifest, including the API request count. Partial results are committed when collection fails, and the workflow is then marked failed for investigation.
 
 ## BSD Analytics app
 
