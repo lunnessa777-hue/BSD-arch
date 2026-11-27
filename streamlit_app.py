@@ -373,10 +373,11 @@ with st.container(border=True):
                 market_labels[identity] = " | ".join(label_parts)
 
         reference_market_prices = {}
+        reference_identity_prices = {}
         reference_fixture_id = None
         if current_markets is not None and selected_fixture:
             reference_fixture_id = str(selected_fixture.get("id"))
-            for item in current_markets.values():
+            for identity, item in current_markets.items():
                 label_parts = [
                     str(item.get("market") or "Pazar"),
                     str(item.get("period") or "full_time"),
@@ -386,7 +387,8 @@ with st.container(border=True):
                 label_parts.append(str(item.get("outcome") or "Seçim"))
                 label = " | ".join(label_parts)
                 reference_market_prices[label] = float(item["price"])
-                market_labels.setdefault(str(item.get("identity") or label), label)
+                reference_identity_prices[str(identity)] = float(item["price"])
+                market_labels.setdefault(str(identity), label)
 
         odds_columns = sorted(set(market_labels.values()) | set(reference_market_prices), key=str.casefold)
         base_rows = []
@@ -420,8 +422,10 @@ with st.container(border=True):
                 "_match_date": match_date(match.get("date")),
                 "_event_id": str(match.get("event_id", "")),
             }
+            row["_market_prices_by_identity"] = {}
             for identity, price_row in match.get("markets", {}).items():
                 row[market_labels[identity]] = round(float(price_row["price"]), 3)
+                row["_market_prices_by_identity"][str(identity)] = float(price_row["price"])
             base_rows.append(row)
 
         if reference_fixture_id and not any(r.get("_event_id") == reference_fixture_id for r in base_rows):
@@ -436,6 +440,7 @@ with st.container(border=True):
                 "_match_date": match_date(selected_fixture.get("date")),
                 "_event_id": reference_fixture_id,
             }
+            reference_row["_market_prices_by_identity"] = dict(reference_identity_prices)
             for label, price in reference_market_prices.items():
                 reference_row[label] = round(price, 3)
             base_rows.append(reference_row)
@@ -506,17 +511,17 @@ with st.container(border=True):
         import re
         searched_odds = []
         invalid_odds_tokens = []
-        if reference_market_prices:
+        if reference_identity_prices:
             reference_patterns = {}
-            for label, price in reference_market_prices.items():
+            for identity, price in reference_identity_prices.items():
                 raw = str(price)
                 decimals = len(raw.split(".", 1)[1]) if "." in raw else 0
                 if decimals >= 3:
                     fractional = f"{price:.3f}".split(".", 1)[1]
-                    reference_patterns[label] = ("three_decimal_permutation", "".join(sorted(fractional)))
+                    reference_patterns[identity] = ("three_decimal_permutation", "".join(sorted(fractional)))
                 else:
                     combined = f"{price:.2f}".replace(".", "")
-                    reference_patterns[label] = ("two_decimal_permutation", "".join(sorted(combined)))
+                    reference_patterns[identity] = ("two_decimal_permutation", "".join(sorted(combined)))
         else:
             odds_tokens = re.findall(r"\d+(?:[.,]\d+)?", searched_odds_text)
             for token in odds_tokens:
@@ -546,20 +551,20 @@ with st.container(border=True):
 
                 matched_targets = 0
                 comparable_market_count = 0
-                if reference_market_prices:
-                    comparable_columns = [
-                        column for column in selected_odds_filters
-                        if column in reference_patterns
+                if reference_identity_prices:
+                    selected_identities = [
+                        identity for identity, label in market_labels.items()
+                        if label in selected_odds_filters and identity in reference_patterns
                     ]
-                    comparable_market_count = len(comparable_columns)
-                    for column in comparable_columns:
-                        target_pattern = reference_patterns[column]
-                        candidate_price = row.get(column)
+                    comparable_market_count = len(selected_identities)
+                    candidate_markets = row.get("_market_prices_by_identity", {})
+                    for identity in selected_identities:
+                        target_mode, target_digits = reference_patterns[identity]
+                        candidate_price = candidate_markets.get(identity)
                         if candidate_price is None or is_reference:
                             continue
-                        mode, target_digits = target_pattern
                         price = float(candidate_price)
-                        if mode == "two_decimal_permutation":
+                        if target_mode == "two_decimal_permutation":
                             candidate_digits = f"{price:.2f}".replace(".", "")
                         else:
                             candidate_digits = f"{price:.3f}".split(".", 1)[1]
@@ -586,7 +591,7 @@ with st.container(border=True):
                     100.0 * matched_targets / comparable_market_count
                     if comparable_market_count else 0.0
                 )
-                if is_reference and reference_market_prices:
+                if is_reference and reference_identity_prices:
                     similarity_pct = 100.0
 
                 # A and B are an ordered pair: A must be the home team and B
