@@ -643,13 +643,18 @@ with st.container(border=True):
                 f"Referans: {selected_fixture.get('home_team')} – {selected_fixture.get('away_team')} · "
                 f"{len(reference_identity_prices):,} referans pazarı · "
                 f"{max(0, len(comparison_rows) - 1):,} karşılaştırılabilir maç. "
-                "Sıralama: eşleşme yüzdesi azalan, eşleşen pazar sayısı azalan. "
+                "Sıralama: aşağıdaki \"Sıralama\" seçimine göre (varsayılan: en çok yeşil, eşitlikte yüksek yüzde). "
                 "Eşleşme yüzdesi = eşleşen pazar / karşılaştırılabilen pazar. "
                 "Tabloda yalnızca en az bir pazarda eşleşen maçlar ve eşleşen pazar sütunları yer alır; "
                 "eşleşmeyen hücreler boş bırakılır. Birebir aynı oranlar eşleşme sayılmaz."
             )
             st.caption("Renkler: SARI satır = referans maç · YEŞİL hücre = referansla rakam permütasyonu eşleşen pazar.")
-            ctl_pct, ctl_cmp, ctl_limit = st.columns(3)
+            ctl_sort, ctl_pct, ctl_cmp, ctl_limit = st.columns(4)
+            sort_mode = ctl_sort.selectbox(
+                "Sıralama",
+                ["En çok yeşil (eşleşen pazar) → az", "Eşleşme % yüksek → düşük"],
+                key="market_table_sort_mode",
+            )
             min_match_pct = ctl_pct.slider(
                 "Minimum eşleşme %", min_value=0, max_value=100, value=0, step=5,
                 key="market_table_min_match_pct",
@@ -672,6 +677,16 @@ with st.container(border=True):
                 )
             ]
             _after_filter = max(0, len(comparison_rows) - 1)
+            if sort_mode.startswith("En çok yeşil"):
+                # Önce yeşil (eşleşen pazar) sayısı, eşitlikte eşleşme yüzdesi.
+                comparison_rows.sort(
+                    key=lambda item: (
+                        0 if item[0] else 1,
+                        -item[1],
+                        -(item[1] / item[2]) if item[2] else 0,
+                        str(item[3].get("Tarih") or ""),
+                    )
+                )
             comparison_rows = comparison_rows[: int(row_limit) + 1]
             st.caption(
                 f"Eşleşmesi olan {_after_filter:,} / {_before_filter:,} karşılaştırılabilir maç · "
