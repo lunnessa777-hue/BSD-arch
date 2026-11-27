@@ -535,7 +535,7 @@ with st.container(border=True):
                 if not number.is_finite() or number <= 1:
                     return None
                 fixed = number.quantize(Decimal("0.001"))
-                digits = re.sub(r"\\D", "", format(fixed, ".3f"))
+                digits = re.sub(r"\D", "", format(fixed, ".3f"))
                 return "".join(sorted(digits))
             except (InvalidOperation, TypeError, ValueError):
                 return None
