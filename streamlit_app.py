@@ -406,7 +406,7 @@ with st.container(border=True):
                 market_labels[identity] = label
                 reference_identity_labels[identity] = label
 
-        odds_columns = sorted(set(market_labels.values()), key=str.casefold)
+        odds_columns = list(dict.fromkeys(market_labels.values()))
         base_rows = []
         for match in market_matches:
             ht_home = match.get("half_time_home_score")
@@ -517,33 +517,160 @@ with st.container(border=True):
                 help="Seçilen maçın tüm pazarları başlangıçta seçilir. İstersen karşılaştırılacak sütunları daraltabilirsin.",
             )
             if reference_market_prices:
-                st.caption("Her referans oran için yalnızca aynı pazar/seçim sütununda arama yapılır. Tam sayı kısmı sabit kalır; ondalık üç rakamın tüm permütasyonları eşleşir. Örn. 2.539 → 2.359 / 2.935 / 2.395; 1.265 → 1.256 / 1.526 / 1.625.")
+                st.caption("Her referans oran için yalnızca aynı pazar/seçim sütununda arama yapılır. Üç ondalığa tamamlandıktan sonra tam sayı ve ondalık kısmındaki tüm rakamlar birlikte permüte edilir. Örn. 3.732 ile 3.327 eşleşir; 3.322 eşleşmez.")
             else:
                 searched_odds_text = st.text_input(
                     "Aranacak oranlar",
                     placeholder="Örn. 1.85, 2.10, 2.75, 3.40",
                     key="market_table_searched_odds",
-                    help="Örn. 2.539; aynı tam sayı kısmıyla 2.359, 2.935, 2.395 gibi ondalık rakam permütasyonları aranır.",
+                    help="Oran üç ondalığa tamamlanır ve tam sayı kısmı dahil tüm rakamların çoklu kümesi karşılaştırılır.",
                 )
         import re
         from decimal import Decimal, InvalidOperation
 
         def _digit_signature(value):
-            """Match odds by permuting only the three decimal digits.
-
-            The integer part is fixed (e.g. 2.539 matches 2.359, 2.935,
-            2.395; 1.265 matches 1.256, 1.526, 1.625). Matching is then
-            performed only within the same market/period/line/outcome column.
-            """
+            """Normalize to three decimals, then compare the multiset of all digits."""
             try:
-                number = Decimal(str(value))
+                number = Decimal(str(value).strip().replace(",", "."))
                 if not number.is_finite() or number <= 1:
                     return None
                 fixed = number.quantize(Decimal("0.001"))
-                integer_part, fractional_part = format(fixed, ".3f").split(".")
-                return f"{integer_part}|{''.join(sorted(fractional_part))}"
+                digits = re.sub(r"\\D", "", format(fixed, ".3f"))
+                return "".join(sorted(digits))
             except (InvalidOperation, TypeError, ValueError):
                 return None
+
+        # Excel export is calculated from the complete GitHub archive, independent
+        # of the interactive table's date/team/score/market filters.
+        if reference_identity_prices:
+            import io
+            from openpyxl import Workbook
+            from openpyxl.styles import Font, PatternFill, Alignment
+            from openpyxl.utils import get_column_letter
+
+            export_market_ids = [
+                identity for identity in reference_identity_prices
+                if identity in market_labels
+            ]
+            export_columns = [market_labels[identity] for identity in export_market_ids]
+            reference_signature_map = {
+                identity: _digit_signature(reference_identity_prices.get(identity))
+                for identity in export_market_ids
+            }
+
+            export_candidates = []
+            for source_row in base_rows:
+                if source_row.get("_event_id") == reference_fixture_id:
+                    continue
+                prices = source_row.get("_market_prices_by_identity", {})
+                comparable = 0
+                matched = 0
+                for identity in export_market_ids:
+                    candidate_signature = _digit_signature(prices.get(identity))
+                    if candidate_signature is None:
+                        continue
+                    comparable += 1
+                    if candidate_signature == reference_signature_map.get(identity):
+                        matched += 1
+                if comparable == 0:
+                    continue
+                pct = 100.0 * matched / comparable
+                export_candidates.append((pct, matched, comparable, source_row))
+
+            export_candidates.sort(
+                key=lambda item: (-item[0], -item[1], str(item[3].get("date") or ""))
+            )
+
+            export_headers = [
+                "Sıra", "Grup", *export_columns,
+                "Eşleşen pazar", "Karşılaştırılan pazar", "Eşleşme %"
+            ]
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.title = "Pazar Eşleşmeleri"
+            sheet.append(export_headers)
+
+            def _excel_row(source_row, rank, group_value, matched, comparable, pct):
+                prices = source_row.get("_market_prices_by_identity", {})
+                values = [
+                    rank,
+                    group_value,
+                    *[
+                        round(float(prices[identity]), 3)
+                        if identity in prices and prices[identity] is not None else None
+                        for identity in export_market_ids
+                    ],
+                    matched,
+                    comparable,
+                    pct,
+                ]
+                sheet.append(values)
+
+            # Reference fixture is always the first row; its percentage is blank.
+            reference_source = next(
+                (row for row in base_rows if row.get("_event_id") == reference_fixture_id),
+                None,
+            )
+            if reference_source is None:
+                reference_source = {
+                    "_market_prices_by_identity": dict(reference_identity_prices)
+                }
+            _excel_row(reference_source, 1, 1, None, None, None)
+
+            for rank, (pct, matched, comparable, source_row) in enumerate(export_candidates, start=2):
+                _excel_row(source_row, rank, None, matched, comparable, pct / 100.0)
+
+            header_fill = PatternFill("solid", fgColor="17365D")
+            reference_fill = PatternFill("solid", fgColor="FFF2CC")
+            matched_fill = PatternFill("solid", fgColor="C6EFCE")
+            for cell in sheet[1]:
+                cell.fill = header_fill
+                cell.font = Font(color="FFFFFF", bold=True)
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            for cell in sheet[2]:
+                cell.fill = reference_fill
+                cell.font = Font(bold=True)
+            for row_num in range(3, sheet.max_row + 1):
+                for col_num, identity in enumerate(export_market_ids, start=3):
+                    candidate_value = sheet.cell(row=row_num, column=col_num).value
+                    target_signature = reference_signature_map.get(identity)
+                    if candidate_value is not None and _digit_signature(candidate_value) == target_signature:
+                        sheet.cell(row=row_num, column=col_num).fill = matched_fill
+
+            pct_col = len(export_headers)
+            for row_num in range(3, sheet.max_row + 1):
+                sheet.cell(row=row_num, column=pct_col).number_format = "0.0%"
+            for row_num in range(2, sheet.max_row + 1):
+                for col_num in range(3, 3 + len(export_market_ids)):
+                    sheet.cell(row=row_num, column=col_num).number_format = "0.000"
+
+            sheet.freeze_panes = "C2"
+            sheet.auto_filter.ref = sheet.dimensions
+            sheet.row_dimensions[1].height = 32
+            sheet.column_dimensions["A"].width = 9
+            sheet.column_dimensions["B"].width = 10
+            for col_num in range(3, len(export_headers) + 1):
+                sheet.column_dimensions[get_column_letter(col_num)].width = 18
+
+            output = io.BytesIO()
+            workbook.save(output)
+            output.seek(0)
+            st.download_button(
+                "SPORTING CP – MANCHESTER UNITED KARŞILAŞTIRMA EXCEL'İNİ İNDİR",
+                data=output.getvalue(),
+                file_name="sporting_cp_manchester_united_tum_pazarlar.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary",
+                use_container_width=True,
+            )
+            st.caption(
+                f"Excel: {len(export_candidates):,} karşılaştırılabilir maç · "
+                f"{len(export_market_ids):,} referans pazarı · "
+                "Sıralama eşleşme yüzdesi azalan, eşleşen pazar sayısı azalan. "
+                "Yüzde = eşleşen / karşılaştırılabilen pazar."
+            )
+        elif current_markets is not None:
+            st.info("Excel oluşturmak için önce referans maçı seçip oranlarını getir.")
 
         searched_odds = []
         invalid_odds_tokens = []
