@@ -462,13 +462,16 @@ with st.container(border=True):
         searched_odds = []
         invalid_odds_tokens = []
         for token in odds_tokens:
-            try:
-                value = float(token.replace(",", "."))
-                if value < 1.001:
-                    invalid_odds_tokens.append(token)
+            normalized = token.replace(",", ".")
+            if "." not in normalized and len(normalized) == 3:
+                searched_odds.append({"mode": "two_decimal_permutation", "digits": "".join(sorted(normalized))})
+            elif "." in normalized:
+                integer_part, fractional_part = normalized.split(".", 1)
+                if len(integer_part) == 1 and len(fractional_part) == 3 and integer_part.isdigit() and fractional_part.isdigit():
+                    searched_odds.append({"mode": "three_decimal_permutation", "digits": "".join(sorted(fractional_part))})
                 else:
-                    searched_odds.append(value)
-            except ValueError:
+                    invalid_odds_tokens.append(token)
+            else:
                 invalid_odds_tokens.append(token)
 
         filtered_rows = []
@@ -488,14 +491,26 @@ with st.container(border=True):
                     if row.get(column) is not None
                 ]
                 if searched_odds:
-                    # For each requested target, find the closest available market price.
-                    # The mean absolute difference ranks matches; lower is better.
-                    distances = [
-                        min(abs(price - target) for price in row_prices)
-                        for target in searched_odds
-                    ] if row_prices else [float("inf")]
-                    odds_distance = sum(distances) / len(distances)
-                    matched_targets = sum(distance <= 0.03 for distance in distances)
+                    matched_targets = 0
+                    for target in searched_odds:
+                        target_found = False
+                        for price in row_prices:
+                            if target["mode"] == "two_decimal_permutation":
+                                candidate_digits = f"{price:.2f}".replace(".", "")
+                            else:
+                                formatted = f"{price:.3f}"
+                                integer_part, fractional_part = formatted.split(".", 1)
+                                candidate_digits = (
+                                    "".join(sorted(fractional_part))
+                                    if len(integer_part) == 1 and len(fractional_part) == 3
+                                    else ""
+                                )
+                            if candidate_digits and "".join(sorted(candidate_digits)) == target["digits"]:
+                                target_found = True
+                                break
+                        if target_found:
+                            matched_targets += 1
+                    odds_distance = -matched_targets
                 else:
                     odds_distance = 0.0
                     matched_targets = 0
@@ -518,7 +533,6 @@ with st.container(border=True):
 
         filtered_rows.sort(
             key=lambda row: (
-                row["_odds_distance"] if searched_odds and selected_odds_filters else 0.0,
                 -row["_matched_targets"] if searched_odds and selected_odds_filters else 0,
                 row["_pin_priority"],
                 str(row.get("Tarih") or ""),
