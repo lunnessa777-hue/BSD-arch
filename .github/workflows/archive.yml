@@ -55,9 +55,10 @@ jobs:
           INPUT_END_DATE: ${{ inputs.end_date }}
         run: |
           if [[ "$EVENT_NAME" == "schedule" || -z "$INPUT_START_DATE" || -z "$INPUT_END_DATE" ]]; then
-            ARCHIVE_DATE="$(TZ=Europe/Istanbul date -d 'yesterday' +%F)"
-            echo "start_date=$ARCHIVE_DATE" >> "$GITHUB_OUTPUT"
-            echo "end_date=$ARCHIVE_DATE" >> "$GITHUB_OUTPUT"
+            ARCHIVE_START="$(TZ=Europe/Istanbul date -d 'yesterday' +%F)"
+            ARCHIVE_END="$(TZ=Europe/Istanbul date +%F)"
+            echo "start_date=$ARCHIVE_START" >> "$GITHUB_OUTPUT"
+            echo "end_date=$ARCHIVE_END" >> "$GITHUB_OUTPUT"
           else
             echo "start_date=$INPUT_START_DATE" >> "$GITHUB_OUTPUT"
             echo "end_date=$INPUT_END_DATE" >> "$GITHUB_OUTPUT"
