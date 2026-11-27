@@ -517,24 +517,31 @@ with st.container(border=True):
                 help="Seçilen maçın tüm pazarları başlangıçta seçilir. İstersen karşılaştırılacak sütunları daraltabilirsin.",
             )
             if reference_market_prices:
-                st.caption("Aranacak oranlar, A–B karşılaşmasının seçili pazar oranlarından otomatik alınır ve yalnızca seçili sütunlarda aranır.")
+                st.caption("Her referans oran için yalnızca aynı pazar/seçim sütununda arama yapılır. Tam sayı kısmı sabit kalır; ondalık üç rakamın tüm permütasyonları eşleşir. Örn. 2.539 → 2.359 / 2.935 / 2.395; 1.265 → 1.256 / 1.526 / 1.625.")
             else:
                 searched_odds_text = st.text_input(
                     "Aranacak oranlar",
                     placeholder="Örn. 1.85, 2.10, 2.75, 3.40",
                     key="market_table_searched_odds",
-                    help="Birden fazla oranı virgül, boşluk veya noktalı virgülle yaz.",
+                    help="Örn. 2.539; aynı tam sayı kısmıyla 2.359, 2.935, 2.395 gibi ondalık rakam permütasyonları aranır.",
                 )
         import re
         from decimal import Decimal, InvalidOperation
 
         def _digit_signature(value):
+            """Match odds by permuting only the three decimal digits.
+
+            The integer part is fixed (e.g. 2.539 matches 2.359, 2.935,
+            2.395; 1.265 matches 1.256, 1.526, 1.625). Matching is then
+            performed only within the same market/period/line/outcome column.
+            """
             try:
-                number = Decimal(str(value)).normalize()
+                number = Decimal(str(value))
                 if not number.is_finite() or number <= 1:
                     return None
-                digits = format(number, "f").replace(".", "").replace("-", "")
-                return "".join(sorted(digits)) if digits else None
+                fixed = number.quantize(Decimal("0.001"))
+                integer_part, fractional_part = format(fixed, ".3f").split(".")
+                return f"{integer_part}|{''.join(sorted(fractional_part))}"
             except (InvalidOperation, TypeError, ValueError):
                 return None
 
