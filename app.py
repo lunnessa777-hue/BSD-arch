@@ -606,11 +606,19 @@ def historical_market_index() -> tuple[list[dict], dict]:
                         existing[field] = candidate[field]
 
             rows = read_gzip_json(odds_dir / f"{event_id}.json.gz")
-            prices = _consensus_rows(rows, "opening_decimal_odds")
-            # Preserve any previously captured selection and add selections
-            # found in overlapping snapshots.
-            for identity, price in prices.items():
-                existing["markets"].setdefault(identity, price)
+            # Keep opening and closing prices as distinct columns. The market
+            # identity remains paired with its own outcome/period/line.
+            for price_type, price_field in (
+                ("opening", "opening_decimal_odds"),
+                ("closing", "closing_decimal_odds"),
+            ):
+                prices = _consensus_rows(rows, price_field)
+                for identity, price in prices.items():
+                    column_identity = f"{identity}|{price_type}"
+                    existing["markets"].setdefault(
+                        column_identity,
+                        {**price, "price_type": price_type},
+                    )
 
     matches = []
     for item in by_event.values():
