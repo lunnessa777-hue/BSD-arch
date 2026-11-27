@@ -325,6 +325,102 @@ def main():
         raise SystemExit(1)
 
 
+    deduplicate_archive(root)
+
+
+
+def _event_score_rank(event: dict):
+    """Rank snapshots so scored results beat unplayed fixtures."""
+    score_keys = ("home_score", "away_score", "half_time_home_score", "half_time_away_score")
+    score_count = sum(event.get(key) not in (None, "") for key in score_keys)
+    status = str(event.get("status") or "").strip().lower()
+    completed = status in {"finished", "complete", "completed", "ended", "ft", "full_time"}
+    return score_count, int(completed)
+
+
+def deduplicate_archive(root: Path):
+    """Keep one physical event snapshot across dated folders and one odds file."""
+    import shutil
+
+    snapshots = {}
+    for events_path in sorted(root.glob("*/events.json.gz")):
+        if events_path.parent.name == "upcoming":
+            continue
+        try:
+            with gzip.open(events_path, "rt", encoding="utf-8") as f:
+                events = json.load(f)
+        except (OSError, EOFError, json.JSONDecodeError) as exc:
+            print(f"Cannot inspect {events_path}: {exc}", file=sys.stderr)
+            continue
+        if not isinstance(events, list):
+            continue
+
+        retrieved_at = ""
+        manifest_path = events_path.parent / "manifest.json.gz"
+        if manifest_path.exists():
+            try:
+                with gzip.open(manifest_path, "rt", encoding="utf-8") as f:
+                    retrieved_at = str(json.load(f).get("retrieved_at_utc") or "")
+            except (OSError, EOFError, json.JSONDecodeError, AttributeError):
+                pass
+
+        for index, event in enumerate(events):
+            if not isinstance(event, dict):
+                continue
+            event_id = event.get("id") or event.get("event_id")
+            if event_id is None:
+                continue
+            event_id = str(event_id)
+            candidate = {
+                "path": events_path, "index": index, "rank": _event_score_rank(event),
+                "retrieved_at": retrieved_at,
+            }
+            previous = snapshots.get(event_id)
+            if previous is None or (candidate["rank"], candidate["retrieved_at"]) > (
+                previous["rank"], previous["retrieved_at"]
+            ):
+                snapshots[event_id] = candidate
+
+    for events_path in sorted(root.glob("*/events.json.gz")):
+        if events_path.parent.name == "upcoming":
+            continue
+        try:
+            with gzip.open(events_path, "rt", encoding="utf-8") as f:
+                events = json.load(f)
+        except (OSError, EOFError, json.JSONDecodeError):
+            continue
+        if not isinstance(events, list):
+            continue
+        filtered = []
+        for event in events:
+            if not isinstance(event, dict):
+                filtered.append(event)
+                continue
+            event_id = event.get("id") or event.get("event_id")
+            if event_id is None:
+                filtered.append(event)
+                continue
+            winner = snapshots.get(str(event_id))
+            if winner is None or winner["path"] == events_path:
+                filtered.append(event)
+        if len(filtered) != len(events):
+            atomic_gzip_json(events_path, filtered)
+
+    # Consolidate odds beside the winning event before removing duplicate copies.
+    for event_id, winner in snapshots.items():
+        target = winner["path"].parent / "odds" / f"{event_id}.json.gz"
+        candidates = list(root.glob(f"*/odds/{event_id}.json.gz"))
+        if not target.exists() and candidates:
+            source = max(candidates, key=lambda p: p.stat().st_mtime)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        for candidate in candidates:
+            if candidate != target and candidate.exists():
+                candidate.unlink()
+
+    print(json.dumps({"archive_deduplication": "completed", "unique_events": len(snapshots)}), flush=True)
+
+
 def archive_upcoming(client: BSDClient, root: Path, horizon_days: int = 45, max_events: int = 500):
     """Persist upcoming fixtures and their current consensus odds for app-side lookup."""
     today = datetime.now(timezone.utc).date()
