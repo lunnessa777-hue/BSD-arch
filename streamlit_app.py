@@ -545,18 +545,24 @@ with st.container(border=True):
                     continue
 
                 matched_targets = 0
+                comparable_market_count = 0
                 if reference_market_prices:
-                    for column in selected_odds_filters:
-                        target_pattern = reference_patterns.get(column)
+                    comparable_columns = [
+                        column for column in selected_odds_filters
+                        if column in reference_patterns
+                    ]
+                    comparable_market_count = len(comparable_columns)
+                    for column in comparable_columns:
+                        target_pattern = reference_patterns[column]
                         candidate_price = row.get(column)
-                        if not target_pattern or candidate_price is None or is_reference:
+                        if candidate_price is None or is_reference:
                             continue
                         mode, target_digits = target_pattern
                         price = float(candidate_price)
                         if mode == "two_decimal_permutation":
                             candidate_digits = f"{price:.2f}".replace(".", "")
                         else:
-                            candidate_digits = "".join(sorted(f"{price:.3f}".split(".", 1)[1]))
+                            candidate_digits = f"{price:.3f}".split(".", 1)[1]
                         if "".join(sorted(candidate_digits)) == target_digits:
                             matched_targets += 1
                 elif searched_odds:
@@ -565,15 +571,23 @@ with st.container(border=True):
                         for column in selected_odds_filters
                         if row.get(column) is not None
                     ]
+                    comparable_market_count = len(searched_odds)
                     for target in searched_odds:
-                        for price in row_prices:
-                            if target["mode"] == "two_decimal_permutation":
-                                candidate_digits = f"{price:.2f}".replace(".", "")
-                            else:
-                                candidate_digits = "".join(sorted(f"{price:.3f}".split(".", 1)[1]))
-                            if "".join(sorted(candidate_digits)) == target["digits"]:
-                                matched_targets += 1
-                                break
+                        if any(
+                            "".join(sorted(
+                                f"{price:.2f}".replace(".", "")
+                                if target["mode"] == "two_decimal_permutation"
+                                else f"{price:.3f}".split(".", 1)[1]
+                            )) == target["digits"]
+                            for price in row_prices
+                        ):
+                            matched_targets += 1
+                similarity_pct = (
+                    100.0 * matched_targets / comparable_market_count
+                    if comparable_market_count else 0.0
+                )
+                if is_reference and reference_market_prices:
+                    similarity_pct = 100.0
 
                 # A and B are an ordered pair: A must be the home team and B
                 # must be the away team. Never infer priority from A or B alone.
@@ -606,6 +620,8 @@ with st.container(border=True):
                 display_row["_pair_priority"] = 0 if same_searched_pair else 1
                 display_row["_pin_priority"] = manual_pin_priority
                 display_row["_matched_targets"] = matched_targets
+                display_row["_comparable_markets"] = comparable_market_count
+                display_row["_similarity_pct"] = similarity_pct
                 if reference_fixture_id and not is_reference and matched_targets == 0:
                     continue
                 filtered_rows.append(display_row)
@@ -621,25 +637,30 @@ with st.container(border=True):
         filtered_rows.sort(
             key=lambda row: (
                 0 if row["_is_reference"] else 1,
-                row["_pair_priority"] if reference_fixture_id else 1,
-                -row["_matched_targets"] if reference_fixture_id or (searched_odds and selected_odds_filters) else 0,
+                -row["_similarity_pct"] if reference_fixture_id or (searched_odds and selected_odds_filters) else 0,
+                -row["_matched_targets"],
                 row["_pin_priority"],
                 str(row.get("Tarih") or ""),
             ),
         )
         pinned_count = sum(1 for row in filtered_rows if row["_pin_priority"] == 0)
         matched_fixture_count = sum(1 for row in filtered_rows if row["_matched_targets"] > 0)
-        visible_rows = [
-            {k: v for k, v in row.items() if not k.startswith("_")}
-            for row in filtered_rows
-        ]
+        visible_rows = []
+        for row in filtered_rows:
+            visible = {k: v for k, v in row.items() if not k.startswith("_")}
+            if reference_fixture_id or (searched_odds and selected_odds_filters):
+                visible["Permütasyon eşleşmesi"] = (
+                    f"{row['_matched_targets']}/{row['_comparable_markets']}"
+                )
+                visible["Benzerlik"] = f"{row['_similarity_pct']:.1f}%"
+            visible_rows.append(visible)
 
         import pandas as pd
         display_df = pd.DataFrame(visible_rows)
         st.caption(
             f"{len(visible_rows):,} maç · {len(odds_columns):,} farklı pazar sütunu · "
             f"Üste sabitlenen: {pinned_count:,} · "
-            + (f"Referans maç: {selected_fixture.get('home_team')} – {selected_fixture.get('away_team')} · Permütasyon eşleşen maç: {matched_fixture_count:,} · " if reference_fixture_id else (f"Rakam kombinasyonları eşleşen maç: {matched_fixture_count:,} · " if searched_odds and selected_odds_filters else ""))
+            + (f"Referans maç: {selected_fixture.get('home_team')} – {selected_fixture.get('away_team')} · Yüzde, eşleşen pazar / seçili referans pazarı üzerinden hesaplanır · Eşleşen maç: {matched_fixture_count:,} · " if reference_fixture_id else (f"Rakam kombinasyonları eşleşen maç: {matched_fixture_count:,} · " if searched_odds and selected_odds_filters else ""))
             + "Yalnızca açılış oranları"
         )
         st.dataframe(
