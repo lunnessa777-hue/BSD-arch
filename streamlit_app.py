@@ -115,13 +115,8 @@ def login_screen() -> None:
         st.error("Şifre hatalı.")
     st.markdown("</div>", unsafe_allow_html=True)
 
-if not APP_PASSWORD:
-    st.error("BSD_APP_PASSWORD tanımlı değil. Streamlit uygulama ayarlarında Secrets bölümüne ekle.")
-    st.stop()
-
-if not st.session_state.get("authenticated", False):
-    login_screen()
-    st.stop()
+# TEMPORARY: app password gate disabled for troubleshooting.
+# Re-enable the BSD_APP_PASSWORD login block after debugging.
 
 with st.sidebar:
     st.markdown("## ⌁ BSD ANALYTICS")
