@@ -549,7 +549,7 @@ with st.container(border=True):
         st.caption(
             f"{len(visible_rows):,} maç · {len(odds_columns):,} farklı pazar sütunu · "
             f"Üste sabitlenen: {pinned_count:,} · "
-            + (f"Aranan oranlara en yakın ortalama fark: {filtered_rows[0]['_odds_distance']:.3f} · " if searched_odds and filtered_rows else "")
+            + (f"Rakam kombinasyonları eşleşen maç: {sum(1 for row in filtered_rows if row['_matched_targets'] > 0):,} · " if searched_odds and selected_odds_filters else "")
             + "Yalnızca açılış oranları"
         )
         st.dataframe(
