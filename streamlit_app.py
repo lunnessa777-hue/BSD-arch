@@ -367,7 +367,23 @@ with st.container(border=True):
                 label_parts.append(str(price_row.get("outcome") or "Seçim"))
                 market_labels[identity] = " | ".join(label_parts)
 
-        odds_columns = sorted(set(market_labels.values()), key=str.casefold)
+        reference_market_prices = {}
+        reference_fixture_id = None
+        if current_markets is not None and selected_fixture:
+            reference_fixture_id = str(selected_fixture.get("id"))
+            for item in current_markets.values():
+                label_parts = [
+                    str(item.get("market") or "Pazar"),
+                    str(item.get("period") or "full_time"),
+                ]
+                if item.get("line") is not None:
+                    label_parts.append(f"Çizgi {item['line']}")
+                label_parts.append(str(item.get("outcome") or "Seçim"))
+                label = " | ".join(label_parts)
+                reference_market_prices[label] = float(item["price"])
+                market_labels.setdefault(str(item.get("identity") or label), label)
+
+        odds_columns = sorted(set(market_labels.values()) | set(reference_market_prices), key=str.casefold)
         base_rows = []
         for match in market_matches:
             ht_home = match.get("half_time_home_score")
@@ -397,10 +413,27 @@ with st.container(border=True):
                 "MS Skoru": ft_score,
                 "HT/FT": f"{ht_result}/{ft_result}" if ht_result and ft_result else "—",
                 "_match_date": match_date(match.get("date")),
+                "_event_id": str(match.get("event_id", "")),
             }
             for identity, price_row in match.get("markets", {}).items():
                 row[market_labels[identity]] = round(float(price_row["price"]), 3)
             base_rows.append(row)
+
+        if reference_fixture_id and not any(r.get("_event_id") == reference_fixture_id for r in base_rows):
+            reference_row = {
+                "Tarih": selected_fixture.get("date") or "—",
+                "Lig": selected_fixture.get("league") or "—",
+                "Ev sahibi": selected_fixture.get("home_team") or "—",
+                "Deplasman": selected_fixture.get("away_team") or "—",
+                "İY Skoru": "—",
+                "MS Skoru": "—",
+                "HT/FT": "—",
+                "_match_date": match_date(selected_fixture.get("date")),
+                "_event_id": reference_fixture_id,
+            }
+            for label, price in reference_market_prices.items():
+                reference_row[label] = round(price, 3)
+            base_rows.append(reference_row)
 
         # Per-row all-history similarity is intentionally not calculated at page load;
         # that all-vs-all operation can block large archives.
@@ -443,84 +476,108 @@ with st.container(border=True):
             key="market_table_scores",
         )
 
+        if reference_fixture_id and st.session_state.get("_market_table_reference_id") != reference_fixture_id:
+            st.session_state["market_table_odds_columns"] = [
+                label for label in reference_market_prices if label in odds_columns
+            ]
+            st.session_state["_market_table_reference_id"] = reference_fixture_id
+
         with st.expander("Filtrelenecek oran sütunları", expanded=False):
             selected_odds_filters = st.multiselect(
                 "Oran sütunlarını seç",
                 odds_columns,
-                default=[],
                 key="market_table_odds_columns",
-                help="Yalnızca burada seçtiğin oran sütunları aranır ve sıralamaya katılır.",
+                help="Seçilen maçın tüm pazarları başlangıçta seçilir. İstersen karşılaştırılacak sütunları daraltabilirsin.",
             )
-            searched_odds_text = st.text_input(
-                "Aranacak oranlar",
-                placeholder="Örn. 1.85, 2.10, 2.75, 3.40",
-                key="market_table_searched_odds",
-                help="Birden fazla oranı virgül, boşluk veya noktalı virgülle yaz. Yalnızca yukarıda seçtiğin sütunlarda aranır.",
-            )
+            if reference_market_prices:
+                st.caption("Aranacak oranlar, A–B karşılaşmasının seçili pazar oranlarından otomatik alınır ve yalnızca seçili sütunlarda aranır.")
+            else:
+                searched_odds_text = st.text_input(
+                    "Aranacak oranlar",
+                    placeholder="Örn. 1.85, 2.10, 2.75, 3.40",
+                    key="market_table_searched_odds",
+                    help="Birden fazla oranı virgül, boşluk veya noktalı virgülle yaz.",
+                )
         import re
-        odds_tokens = re.findall(r"\d+(?:[.,]\d+)?", searched_odds_text)
         searched_odds = []
         invalid_odds_tokens = []
-        for token in odds_tokens:
-            normalized = token.replace(",", ".")
-            if "." not in normalized and len(normalized) == 3:
-                searched_odds.append({"mode": "two_decimal_permutation", "digits": "".join(sorted(normalized))})
-            elif "." in normalized:
-                integer_part, fractional_part = normalized.split(".", 1)
-                if len(integer_part) == 1 and len(fractional_part) == 3 and integer_part.isdigit() and fractional_part.isdigit():
-                    searched_odds.append({"mode": "three_decimal_permutation", "digits": "".join(sorted(fractional_part))})
+        if reference_market_prices:
+            reference_patterns = {}
+            for label, price in reference_market_prices.items():
+                raw = str(price)
+                decimals = len(raw.split(".", 1)[1]) if "." in raw else 0
+                if decimals >= 3:
+                    fractional = f"{price:.3f}".split(".", 1)[1]
+                    reference_patterns[label] = ("three_decimal_permutation", "".join(sorted(fractional)))
+                else:
+                    combined = f"{price:.2f}".replace(".", "")
+                    reference_patterns[label] = ("two_decimal_permutation", "".join(sorted(combined)))
+        else:
+            odds_tokens = re.findall(r"\d+(?:[.,]\d+)?", searched_odds_text)
+            for token in odds_tokens:
+                normalized = token.replace(",", ".")
+                if "." not in normalized and len(normalized) == 3:
+                    searched_odds.append({"mode": "two_decimal_permutation", "digits": "".join(sorted(normalized))})
+                elif "." in normalized:
+                    integer_part, fractional_part = normalized.split(".", 1)
+                    if len(integer_part) == 1 and len(fractional_part) == 3 and integer_part.isdigit() and fractional_part.isdigit():
+                        searched_odds.append({"mode": "three_decimal_permutation", "digits": "".join(sorted(fractional_part))})
+                    else:
+                        invalid_odds_tokens.append(token)
                 else:
                     invalid_odds_tokens.append(token)
-            else:
-                invalid_odds_tokens.append(token)
 
         filtered_rows = []
         if date_from <= date_to:
             selected_home_keys = {name.casefold() for name in selected_home_teams}
             selected_away_keys = {name.casefold() for name in selected_away_teams}
             for row in base_rows:
+                is_reference = bool(reference_fixture_id and row.get("_event_id") == reference_fixture_id)
                 match_day = row["_match_date"]
-                if match_day is None or match_day < date_from or match_day > date_to:
+                if not is_reference and (match_day is None or match_day < date_from or match_day > date_to):
                     continue
-                if selected_scores and row["MS Skoru"] not in selected_scores:
+                if not is_reference and selected_scores and row["MS Skoru"] not in selected_scores:
                     continue
 
-                row_prices = [
-                    float(row[column])
-                    for column in selected_odds_filters
-                    if row.get(column) is not None
-                ]
-                if searched_odds:
-                    matched_targets = 0
+                matched_targets = 0
+                if reference_market_prices:
+                    for column in selected_odds_filters:
+                        target_pattern = reference_patterns.get(column)
+                        candidate_price = row.get(column)
+                        if not target_pattern or candidate_price is None or is_reference:
+                            continue
+                        mode, target_digits = target_pattern
+                        price = float(candidate_price)
+                        if mode == "two_decimal_permutation":
+                            candidate_digits = f"{price:.2f}".replace(".", "")
+                        else:
+                            candidate_digits = "".join(sorted(f"{price:.3f}".split(".", 1)[1]))
+                        if "".join(sorted(candidate_digits)) == target_digits:
+                            matched_targets += 1
+                elif searched_odds:
+                    row_prices = [
+                        float(row[column])
+                        for column in selected_odds_filters
+                        if row.get(column) is not None
+                    ]
                     for target in searched_odds:
-                        target_found = False
                         for price in row_prices:
                             if target["mode"] == "two_decimal_permutation":
                                 candidate_digits = f"{price:.2f}".replace(".", "")
                             else:
-                                formatted = f"{price:.3f}"
-                                integer_part, fractional_part = formatted.split(".", 1)
-                                candidate_digits = (
-                                    "".join(sorted(fractional_part))
-                                    if len(integer_part) == 1 and len(fractional_part) == 3
-                                    else ""
-                                )
-                            if candidate_digits and "".join(sorted(candidate_digits)) == target["digits"]:
-                                target_found = True
+                                candidate_digits = "".join(sorted(f"{price:.3f}".split(".", 1)[1]))
+                            if "".join(sorted(candidate_digits)) == target["digits"]:
+                                matched_targets += 1
                                 break
-                        if target_found:
-                            matched_targets += 1
-                    odds_distance = -matched_targets
-                else:
-                    odds_distance = 0.0
-                    matched_targets = 0
 
                 home_pinned = row["Ev sahibi"].casefold() in selected_home_keys
                 away_pinned = row["Deplasman"].casefold() in selected_away_keys
                 display_row = {k: v for k, v in row.items() if not k.startswith("_")}
-                display_row["_pin_priority"] = 0 if (home_pinned or away_pinned) else 1
-                display_row["_odds_distance"] = odds_distance
+                display_row["_is_reference"] = is_reference
+                display_row["_pin_priority"] = 0 if (is_reference or home_pinned or away_pinned) else 1
                 display_row["_matched_targets"] = matched_targets
+                if reference_fixture_id and not is_reference and matched_targets == 0:
+                    continue
                 filtered_rows.append(display_row)
 
         if invalid_odds_tokens:
@@ -533,12 +590,14 @@ with st.container(border=True):
 
         filtered_rows.sort(
             key=lambda row: (
-                -row["_matched_targets"] if searched_odds and selected_odds_filters else 0,
+                0 if row["_is_reference"] else 1,
+                -row["_matched_targets"] if reference_fixture_id or (searched_odds and selected_odds_filters) else 0,
                 row["_pin_priority"],
                 str(row.get("Tarih") or ""),
             ),
         )
         pinned_count = sum(1 for row in filtered_rows if row["_pin_priority"] == 0)
+        matched_fixture_count = sum(1 for row in filtered_rows if row["_matched_targets"] > 0)
         visible_rows = [
             {k: v for k, v in row.items() if not k.startswith("_")}
             for row in filtered_rows
@@ -549,7 +608,7 @@ with st.container(border=True):
         st.caption(
             f"{len(visible_rows):,} maç · {len(odds_columns):,} farklı pazar sütunu · "
             f"Üste sabitlenen: {pinned_count:,} · "
-            + (f"Rakam kombinasyonları eşleşen maç: {sum(1 for row in filtered_rows if row['_matched_targets'] > 0):,} · " if searched_odds and selected_odds_filters else "")
+            + (f"Referans maç: {selected_fixture.get('home_team')} – {selected_fixture.get('away_team')} · Permütasyon eşleşen maç: {matched_fixture_count:,} · " if reference_fixture_id else (f"Rakam kombinasyonları eşleşen maç: {matched_fixture_count:,} · " if searched_odds and selected_odds_filters else ""))
             + "Yalnızca açılış oranları"
         )
         st.dataframe(
