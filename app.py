@@ -67,6 +67,8 @@ class BSDAPIError(RuntimeError):
     pass
 
 def api_get(path: str, params: dict[str, Any] | None = None) -> Any:
+    if os.environ.get("BSD_API_DISABLED", "").strip().lower() in ("1", "true", "yes"):
+        raise BSDAPIError("BSD API erişimi bu uygulamada devre dışı. GitHub arşivindeki kayıtlı veriler kullanılmalı.")
     if not TOKEN:
         raise BSDAPIError("BSD_API_KEY sunucu ortamında tanımlı değil.")
     try:
