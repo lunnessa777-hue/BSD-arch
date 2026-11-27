@@ -571,7 +571,8 @@ with st.container(border=True):
                 "Karşılaştırma için üst bölümden referans maçı seçip oranlarını getir."
             )
 
-        # Filter the all-markets comparison table by full-time score and match date.
+        # Visible filters belonging specifically to section 05.
+        st.markdown("**05 tablosu filtreleri**")
         filter_dates = [
             match_date(item[3].get("Tarih"))
             for item in comparison_rows
@@ -586,20 +587,21 @@ with st.container(border=True):
         score_col, date_col = st.columns([1, 2])
         with score_col:
             selected_score = st.selectbox(
-                "MS skoru filtresi",
+                "Maç sonucu (MS skoru)",
                 ["Tüm skorlar"] + filter_scores,
                 key="all_markets_score_filter",
             )
         with date_col:
             if filter_dates:
                 selected_date_range = st.date_input(
-                    "Maç tarihi aralığı",
+                    "Maç tarihi (başlangıç – bitiş)",
                     value=(min(filter_dates), max(filter_dates)),
                     min_value=min(filter_dates),
                     max_value=max(filter_dates),
                     key="all_markets_date_filter",
                 )
             else:
+                st.caption("Arşivde filtrelenebilir tarih bulunamadı.")
                 selected_date_range = ()
 
         if isinstance(selected_date_range, (tuple, list)) and len(selected_date_range) == 2:
