@@ -347,8 +347,8 @@ if "historical_results" in st.session_state:
 
 
 with st.container(border=True):
-    st.markdown("#### 05 · Excel tarzı tüm pazarlar oran tablosu")
-    st.caption("Arşivde bulunan tüm maçların açılış ve kapanış consensus oranları. Her maç bir satır; her pazar, periyot, çizgi, seçim ve oran türü ayrı sütundur.")
+    st.markdown("#### 05 · Tüm pazarlar oran tablosu")
+    st.caption("GitHub arşivindeki maçlar ve tüm açılış/kapanış oranları. Referans maç seçildiğinde aynı pazarlar karşılaştırılır; tüm karşılaştırılabilir maçlar eşleşme yüzdesine göre sıralanır.")
     with st.spinner("Arşivdeki tüm pazar oranları tabloya hazırlanıyor..."):
         market_matches, market_stats = backend.historical_market_index()
 
@@ -356,6 +356,8 @@ with st.container(border=True):
         st.info("Açılış oranı bulunan geçmiş maç henüz indekslenmemiş.")
     else:
         import hashlib
+        import re
+        from decimal import Decimal, InvalidOperation
 
         def _market_column_label(identity, price_row):
             identity_text = str(identity)
@@ -374,13 +376,24 @@ with st.container(border=True):
             label_parts.append(f"ID {identity_tag}")
             return " | ".join(label_parts)
 
+        def _digit_signature(value):
+            """Normalize odds to three decimals and compare all digits as a multiset."""
+            try:
+                number = Decimal(str(value).strip().replace(",", "."))
+                if not number.is_finite() or number <= 1:
+                    return None
+                fixed = number.quantize(Decimal("0.001"))
+                digits = re.sub(r"\D", "", format(fixed, ".3f"))
+                return "".join(sorted(digits))
+            except (InvalidOperation, TypeError, ValueError):
+                return None
+
         market_labels = {}
         for match in market_matches:
             for identity, price_row in match.get("markets", {}).items():
                 identity = str(identity)
                 market_labels[identity] = _market_column_label(identity, price_row)
 
-        reference_market_prices = {}
         reference_identity_prices = {}
         reference_identity_labels = {}
         reference_fixture_id = None
@@ -391,17 +404,21 @@ with st.container(border=True):
                  if str(match.get("event_id", "")) == reference_fixture_id),
                 None,
             )
-            if archived_reference:
-                reference_prices = archived_reference.get("markets", {})
-            else:
-                reference_prices = {
+            reference_prices = (
+                archived_reference.get("markets", {})
+                if archived_reference
+                else {
                     str(identity): {**item, "price_type": "opening"}
                     for identity, item in current_markets.items()
                 }
+            )
             for identity, item in reference_prices.items():
                 identity = str(identity)
-                reference_market_prices[identity] = float(item["price"])
-                reference_identity_prices[identity] = float(item["price"])
+                try:
+                    price = float(item["price"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                reference_identity_prices[identity] = price
                 label = market_labels.get(identity) or _market_column_label(identity, item)
                 market_labels[identity] = label
                 reference_identity_labels[identity] = label
@@ -435,14 +452,17 @@ with st.container(border=True):
                 "İY Skoru": ht_score,
                 "MS Skoru": ft_score,
                 "HT/FT": f"{ht_result}/{ft_result}" if ht_result and ft_result else "—",
-                "_match_date": match_date(match.get("date")),
                 "_event_id": str(match.get("event_id", "")),
+                "_market_prices_by_identity": {},
             }
-            row["_market_prices_by_identity"] = {}
             for identity, price_row in match.get("markets", {}).items():
                 identity = str(identity)
-                row[market_labels[identity]] = round(float(price_row["price"]), 3)
-                row["_market_prices_by_identity"][identity] = float(price_row["price"])
+                try:
+                    price = float(price_row["price"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                row[market_labels[identity]] = price
+                row["_market_prices_by_identity"][identity] = price
             base_rows.append(row)
 
         if reference_fixture_id and not any(r.get("_event_id") == reference_fixture_id for r in base_rows):
@@ -454,372 +474,118 @@ with st.container(border=True):
                 "İY Skoru": "—",
                 "MS Skoru": "—",
                 "HT/FT": "—",
-                "_match_date": match_date(selected_fixture.get("date")),
                 "_event_id": reference_fixture_id,
+                "_market_prices_by_identity": dict(reference_identity_prices),
             }
-            reference_row["_market_prices_by_identity"] = dict(reference_identity_prices)
-            for identity, price in reference_market_prices.items():
-                reference_row[reference_identity_labels[identity]] = round(price, 3)
+            for identity, price in reference_identity_prices.items():
+                reference_row[reference_identity_labels[identity]] = price
             base_rows.append(reference_row)
 
-        # Per-row all-history similarity is intentionally not calculated at page load;
-        # that all-vs-all operation can block large archives.
-
-        home_options = sorted({r["Ev sahibi"] for r in base_rows if r["Ev sahibi"] != "—"}, key=str.casefold)
-        away_options = sorted({r["Deplasman"] for r in base_rows if r["Deplasman"] != "—"}, key=str.casefold)
-        filter_home_col, filter_away_col = st.columns(2)
-        with filter_home_col:
-            selected_home_teams = st.multiselect(
-                "Ev sahibi takımlar (üstte sabitle)",
-                home_options,
-                key="market_table_home_pin",
-            )
-        with filter_away_col:
-            selected_away_teams = st.multiselect(
-                "Deplasman takımları (üstte sabitle)",
-                away_options,
-                key="market_table_away_pin",
-            )
-
-        date_values = [r["_match_date"] for r in base_rows if r["_match_date"] is not None]
-        date_col1, date_col2 = st.columns(2)
-        with date_col1:
-            date_from = st.date_input(
-                "Başlangıç tarihi",
-                value=min(date_values) if date_values else date.today(),
-                key="market_table_date_from",
-            )
-        with date_col2:
-            date_to = st.date_input(
-                "Bitiş tarihi",
-                value=max(date_values) if date_values else date.today(),
-                key="market_table_date_to",
-            )
-
-        score_options = sorted({r["MS Skoru"] for r in base_rows if r["MS Skoru"] != "—"})
-        selected_scores = st.multiselect(
-            "Maç sonu skoru filtresi",
-            score_options,
-            key="market_table_scores",
-        )
-
-        if reference_fixture_id and st.session_state.get("_market_table_reference_id") != reference_fixture_id:
-            st.session_state["market_table_odds_columns"] = [
-                label for label in reference_identity_labels.values() if label in odds_columns
-            ]
-            st.session_state["_market_table_reference_id"] = reference_fixture_id
-
-        with st.expander("Filtrelenecek oran sütunları", expanded=False):
-            selected_odds_filters = st.multiselect(
-                "Oran sütunlarını seç",
-                odds_columns,
-                key="market_table_odds_columns",
-                help="Seçilen maçın tüm pazarları başlangıçta seçilir. İstersen karşılaştırılacak sütunları daraltabilirsin.",
-            )
-            if reference_market_prices:
-                st.caption("Her referans oran için yalnızca aynı pazar/seçim sütununda arama yapılır. Üç ondalığa tamamlandıktan sonra tam sayı ve ondalık kısmındaki tüm rakamlar birlikte permüte edilir. Örn. 3.732 ile 3.327 eşleşir; 3.322 eşleşmez.")
-            else:
-                searched_odds_text = st.text_input(
-                    "Aranacak oranlar",
-                    placeholder="Örn. 1.85, 2.10, 2.75, 3.40",
-                    key="market_table_searched_odds",
-                    help="Oran üç ondalığa tamamlanır ve tam sayı kısmı dahil tüm rakamların çoklu kümesi karşılaştırılır.",
-                )
-        import re
-        from decimal import Decimal, InvalidOperation
-
-        def _digit_signature(value):
-            """Normalize to three decimals, then compare the multiset of all digits."""
-            try:
-                number = Decimal(str(value).strip().replace(",", "."))
-                if not number.is_finite() or number <= 1:
-                    return None
-                fixed = number.quantize(Decimal("0.001"))
-                digits = re.sub(r"\D", "", format(fixed, ".3f"))
-                return "".join(sorted(digits))
-            except (InvalidOperation, TypeError, ValueError):
-                return None
-
-        # Excel export is calculated from the complete GitHub archive, independent
-        # of the interactive table's date/team/score/market filters.
-        if reference_identity_prices:
-            import io
-            from openpyxl import Workbook
-            from openpyxl.styles import Font, PatternFill, Alignment
-            from openpyxl.utils import get_column_letter
-
-            export_market_ids = [
-                identity for identity in reference_identity_prices
-                if identity in market_labels
-            ]
-            export_columns = [market_labels[identity] for identity in export_market_ids]
-            reference_signature_map = {
-                identity: _digit_signature(reference_identity_prices.get(identity))
-                for identity in export_market_ids
-            }
-
-            export_candidates = []
-            for source_row in base_rows:
-                if source_row.get("_event_id") == reference_fixture_id:
-                    continue
-                prices = source_row.get("_market_prices_by_identity", {})
-                comparable = 0
-                matched = 0
-                for identity in export_market_ids:
-                    candidate_signature = _digit_signature(prices.get(identity))
-                    if candidate_signature is None:
-                        continue
-                    comparable += 1
-                    if candidate_signature == reference_signature_map.get(identity):
-                        matched += 1
-                if comparable == 0:
-                    continue
-                pct = 100.0 * matched / comparable
-                export_candidates.append((pct, matched, comparable, source_row))
-
-            export_candidates.sort(
-                key=lambda item: (-item[0], -item[1], str(item[3].get("date") or ""))
-            )
-
-            export_headers = [
-                "Sıra", "Grup", *export_columns,
-                "Eşleşen pazar", "Karşılaştırılan pazar", "Eşleşme %"
-            ]
-            workbook = Workbook()
-            sheet = workbook.active
-            sheet.title = "Pazar Eşleşmeleri"
-            sheet.append(export_headers)
-
-            def _excel_row(source_row, rank, group_value, matched, comparable, pct):
-                prices = source_row.get("_market_prices_by_identity", {})
-                values = [
-                    rank,
-                    group_value,
-                    *[
-                        round(float(prices[identity]), 3)
-                        if identity in prices and prices[identity] is not None else None
-                        for identity in export_market_ids
-                    ],
-                    matched,
-                    comparable,
-                    pct,
-                ]
-                sheet.append(values)
-
-            # Reference fixture is always the first row; its percentage is blank.
-            reference_source = next(
-                (row for row in base_rows if row.get("_event_id") == reference_fixture_id),
-                None,
-            )
-            if reference_source is None:
-                reference_source = {
-                    "_market_prices_by_identity": dict(reference_identity_prices)
-                }
-            _excel_row(reference_source, 1, 1, None, None, None)
-
-            for rank, (pct, matched, comparable, source_row) in enumerate(export_candidates, start=2):
-                _excel_row(source_row, rank, None, matched, comparable, pct / 100.0)
-
-            header_fill = PatternFill("solid", fgColor="17365D")
-            reference_fill = PatternFill("solid", fgColor="FFF2CC")
-            matched_fill = PatternFill("solid", fgColor="C6EFCE")
-            for cell in sheet[1]:
-                cell.fill = header_fill
-                cell.font = Font(color="FFFFFF", bold=True)
-                cell.alignment = Alignment(horizontal="center", vertical="center")
-            for cell in sheet[2]:
-                cell.fill = reference_fill
-                cell.font = Font(bold=True)
-            for row_num in range(3, sheet.max_row + 1):
-                for col_num, identity in enumerate(export_market_ids, start=3):
-                    candidate_value = sheet.cell(row=row_num, column=col_num).value
-                    target_signature = reference_signature_map.get(identity)
-                    if candidate_value is not None and _digit_signature(candidate_value) == target_signature:
-                        sheet.cell(row=row_num, column=col_num).fill = matched_fill
-
-            pct_col = len(export_headers)
-            for row_num in range(3, sheet.max_row + 1):
-                sheet.cell(row=row_num, column=pct_col).number_format = "0.0%"
-            for row_num in range(2, sheet.max_row + 1):
-                for col_num in range(3, 3 + len(export_market_ids)):
-                    sheet.cell(row=row_num, column=col_num).number_format = "0.000"
-
-            sheet.freeze_panes = "C2"
-            sheet.auto_filter.ref = sheet.dimensions
-            sheet.row_dimensions[1].height = 32
-            sheet.column_dimensions["A"].width = 9
-            sheet.column_dimensions["B"].width = 10
-            for col_num in range(3, len(export_headers) + 1):
-                sheet.column_dimensions[get_column_letter(col_num)].width = 18
-
-            output = io.BytesIO()
-            workbook.save(output)
-            output.seek(0)
-            st.download_button(
-                "SPORTING CP – MANCHESTER UNITED KARŞILAŞTIRMA EXCEL'İNİ İNDİR",
-                data=output.getvalue(),
-                file_name="sporting_cp_manchester_united_tum_pazarlar.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                type="primary",
-                use_container_width=True,
-            )
-            st.caption(
-                f"Excel: {len(export_candidates):,} karşılaştırılabilir maç · "
-                f"{len(export_market_ids):,} referans pazarı · "
-                "Sıralama eşleşme yüzdesi azalan, eşleşen pazar sayısı azalan. "
-                "Yüzde = eşleşen / karşılaştırılabilen pazar."
-            )
-        elif current_markets is not None:
-            st.info("Excel oluşturmak için önce referans maçı seçip oranlarını getir.")
-
-        searched_odds = []
-        invalid_odds_tokens = []
-        if not reference_identity_prices:
-            odds_tokens = re.findall(r"\d+(?:[.,]\d+)?", searched_odds_text)
-            for token in odds_tokens:
-                signature = _digit_signature(token.replace(",", "."))
-                if signature:
-                    searched_odds.append(signature)
-                else:
-                    invalid_odds_tokens.append(token)
-        reference_patterns = {
+        reference_signatures = {
             identity: _digit_signature(price)
             for identity, price in reference_identity_prices.items()
         }
-
-        filtered_rows = []
-        if date_from <= date_to:
-            selected_home_keys = {name.casefold() for name in selected_home_teams}
-            selected_away_keys = {name.casefold() for name in selected_away_teams}
-            for row in base_rows:
-                is_reference = bool(reference_fixture_id and row.get("_event_id") == reference_fixture_id)
-                match_day = row["_match_date"]
-                if not is_reference and (match_day is None or match_day < date_from or match_day > date_to):
-                    continue
-                if not is_reference and selected_scores and row["MS Skoru"] not in selected_scores:
-                    continue
-
-                matched_targets = 0
-                comparable_market_count = 0
-                apply_reference_matching = bool(reference_identity_prices and selected_odds_filters)
-                apply_manual_matching = bool(not reference_identity_prices and searched_odds and selected_odds_filters)
-                if apply_reference_matching:
-                    selected_identities = [
-                        identity for identity, label in reference_identity_labels.items()
-                        if label in selected_odds_filters and reference_patterns.get(identity)
-                    ]
-                    candidate_markets = row.get("_market_prices_by_identity", {})
-                    for identity in selected_identities:
-                        target_digits = reference_patterns[identity]
-                        candidate_digits = _digit_signature(candidate_markets.get(identity))
-                        if candidate_digits:
-                            comparable_market_count += 1
-                            if candidate_digits == target_digits and not is_reference:
-                                matched_targets += 1
-                elif apply_manual_matching:
-                    selected_columns = [
-                        column for column in selected_odds_filters
-                        if column in row and row.get(column) is not None
-                    ]
-                    comparable_market_count = len(searched_odds)
-                    row_signatures = {_digit_signature(row[column]) for column in selected_columns}
-                    row_signatures.discard(None)
-                    matched_targets = sum(1 for target in searched_odds if target in row_signatures)
-                similarity_pct = (
-                    100.0 * matched_targets / comparable_market_count
-                    if comparable_market_count else 0.0
-                )
-                if is_reference and apply_reference_matching:
-                    similarity_pct = 100.0
-
-                # A and B are an ordered pair: A must be the home team and B
-                # must be the away team. Never infer priority from A or B alone.
-                reference_home = str(selected_fixture.get("home_team") or "").strip().casefold() if reference_fixture_id and selected_fixture else ""
-                reference_away = str(selected_fixture.get("away_team") or "").strip().casefold() if reference_fixture_id and selected_fixture else ""
-                same_searched_pair = bool(
-                    reference_fixture_id
-                    and reference_home
-                    and reference_away
-                    and row["Ev sahibi"].strip().casefold() == reference_home
-                    and row["Deplasman"].strip().casefold() == reference_away
-                )
-                home_pinned = row["Ev sahibi"].casefold() in selected_home_keys
-                away_pinned = row["Deplasman"].casefold() in selected_away_keys
-                # If both team filters are selected, they define one ordered fixture:
-                # home=A AND away=B. Do not pin every Sporting-vs-anyone or anyone-vs-ManU row.
-                # If only one filter is selected, preserve single-team pin behavior.
-                if reference_fixture_id:
-                    manual_pin_priority = 1
-                elif selected_home_keys and selected_away_keys:
-                    manual_pin_priority = 0 if home_pinned and away_pinned else 1
-                elif selected_home_keys:
-                    manual_pin_priority = 0 if home_pinned else 1
-                elif selected_away_keys:
-                    manual_pin_priority = 0 if away_pinned else 1
-                else:
-                    manual_pin_priority = 1
-                display_row = {k: v for k, v in row.items() if not k.startswith("_")}
-                display_row["_is_reference"] = is_reference
-                display_row["_pair_priority"] = 0 if same_searched_pair else 1
-                display_row["_pin_priority"] = manual_pin_priority
-                display_row["_matched_targets"] = matched_targets
-                display_row["_comparable_markets"] = comparable_market_count
-                display_row["_similarity_pct"] = similarity_pct
-                if apply_reference_matching and not is_reference and matched_targets == 0:
-                    continue
-                filtered_rows.append(display_row)
-
-        if invalid_odds_tokens:
-            st.warning(
-                "1.001'den küçük veya geçersiz oranlar dikkate alınmadı: "
-                + ", ".join(invalid_odds_tokens)
+        comparison_rows = []
+        highlight_flags = []
+        for source_row in base_rows:
+            is_reference = bool(
+                reference_fixture_id
+                and source_row.get("_event_id") == reference_fixture_id
             )
-        if date_from > date_to:
-            st.warning("Başlangıç tarihi bitiş tarihinden sonra olamaz.")
+            row = {key: value for key, value in source_row.items() if not key.startswith("_")}
+            row_match_flags = {}
+            if reference_identity_prices:
+                matched = 0
+                comparable = 0
+                candidate_prices = source_row.get("_market_prices_by_identity", {})
+                for identity, target_signature in reference_signatures.items():
+                    if target_signature is None:
+                        continue
+                    candidate_signature = _digit_signature(candidate_prices.get(identity))
+                    if candidate_signature is None:
+                        continue
+                    comparable += 1
+                    if candidate_signature == target_signature:
+                        matched += 1
+                        row_match_flags[reference_identity_labels[identity]] = True
 
-        filtered_rows.sort(
-            key=lambda row: (
-                0 if row["_is_reference"] else 1,
-                -row["_similarity_pct"] if (reference_identity_prices and selected_odds_filters) or (searched_odds and selected_odds_filters) else 0,
-                -row["_matched_targets"],
-                row["_pin_priority"],
-                str(row.get("Tarih") or ""),
-            ),
-        )
-        pinned_count = sum(1 for row in filtered_rows if row["_pin_priority"] == 0)
-        matched_fixture_count = sum(1 for row in filtered_rows if row["_matched_targets"] > 0)
-        visible_rows = []
-        for row in filtered_rows:
-            visible = {k: v for k, v in row.items() if not k.startswith("_")}
-            if (reference_identity_prices and selected_odds_filters) or (searched_odds and selected_odds_filters):
-                visible["Permütasyon eşleşmesi"] = (
-                    f"{row['_matched_targets']}/{row['_comparable_markets']}"
+                if is_reference:
+                    row["Eşleşen pazar"] = None
+                    row["Karşılaştırılan pazar"] = None
+                    row["Eşleşme %"] = None
+                elif comparable > 0:
+                    row["Eşleşen pazar"] = matched
+                    row["Karşılaştırılan pazar"] = comparable
+                    row["Eşleşme %"] = matched / comparable
+                else:
+                    # No comparable market: this match is not part of the comparison set.
+                    continue
+            comparison_rows.append((is_reference, matched if reference_identity_prices and not is_reference else 0,
+                                    comparable if reference_identity_prices and not is_reference else 0,
+                                    row, row_match_flags))
+
+        if reference_identity_prices:
+            comparison_rows.sort(
+                key=lambda item: (
+                    0 if item[0] else 1,
+                    -(item[1] / item[2]) if item[2] else 0,
+                    -item[1],
+                    str(item[3].get("Tarih") or ""),
                 )
-                visible["Benzerlik"] = f"{row['_similarity_pct']:.1f}%"
-            visible_rows.append(visible)
+            )
+            st.caption(
+                f"Referans: {selected_fixture.get('home_team')} – {selected_fixture.get('away_team')} · "
+                f"{len(reference_identity_prices):,} referans pazarı · "
+                f"{max(0, len(comparison_rows) - 1):,} karşılaştırılabilir maç. "
+                "Sıralama: eşleşme yüzdesi azalan, eşleşen pazar sayısı azalan. "
+                "Eşleşme yüzdesi = eşleşen pazar / karşılaştırılabilen pazar. "
+                "Sıfır eşleşmeli maçlar da listelenir; karşılaştırılabilir pazarı olmayan maçlar dışarıda kalır."
+            )
+        else:
+            comparison_rows.sort(key=lambda item: str(item[3].get("Tarih") or ""))
+            st.caption(
+                f"{len(comparison_rows):,} maç · {len(odds_columns):,} farklı pazar sütunu. "
+                "Karşılaştırma için üst bölümden referans maçı seçip oranlarını getir."
+            )
+
+        visible_rows = []
+        highlight_flags = []
+        for is_reference, matched, comparable, row, row_match_flags in comparison_rows:
+            row["Sıra"] = len(visible_rows) + 1
+            # Keep the metadata first, then every odds column in archive insertion order.
+            ordered = {
+                key: row.get(key)
+                for key in ["Sıra", "Tarih", "Lig", "Ev sahibi", "Deplasman",
+                            "İY Skoru", "MS Skoru", "HT/FT"]
+            }
+            for column in odds_columns:
+                ordered[column] = row.get(column)
+            if reference_identity_prices:
+                ordered["Eşleşen pazar"] = row.get("Eşleşen pazar")
+                ordered["Karşılaştırılan pazar"] = row.get("Karşılaştırılan pazar")
+                ordered["Eşleşme %"] = row.get("Eşleşme %")
+            visible_rows.append(ordered)
+            highlight_flags.append((is_reference, row_match_flags))
 
         import pandas as pd
         display_df = pd.DataFrame(visible_rows)
-        st.caption(
-            f"{len(visible_rows):,} maç · {len(odds_columns):,} farklı pazar sütunu · "
-            f"Üste sabitlenen: {pinned_count:,} · "
-            + (f"Referans maç: {selected_fixture.get('home_team')} – {selected_fixture.get('away_team')} · Yüzde, eşleşen pazar / seçili referans pazarı üzerinden hesaplanır · Eşleşen maç: {matched_fixture_count:,} · " if reference_fixture_id else (f"Rakam kombinasyonları eşleşen maç: {matched_fixture_count:,} · " if searched_odds and selected_odds_filters else ""))
-            + "Açılış ve kapanış oranları · Eşleşme, aynı pazar sütunundaki rakam çoklu kümeleri üzerinden hesaplanır"
-        )
-        st.dataframe(
-            display_df,
-            use_container_width=True,
-            hide_index=True,
-            height=560,
-        )
-        if not display_df.empty:
-            csv_data = display_df.to_csv(index=False).encode("utf-8-sig")
-            st.download_button(
-                "FİLTRELENMİŞ TABLOYU CSV OLARAK İNDİR",
-                data=csv_data,
-                file_name="bsd_acilis_oranlari.csv",
-                mime="text/csv",
-            )
+        if reference_identity_prices and not display_df.empty:
+            def _highlight_comparison_row(row):
+                is_reference, matched_flags = highlight_flags[row.name]
+                styles = []
+                for column in display_df.columns:
+                    if is_reference:
+                        styles.append("background-color: #fff2cc; font-weight: bold;")
+                    elif matched_flags.get(column):
+                        styles.append("background-color: #c6efce;")
+                    else:
+                        styles.append("")
+                return styles
+
+            styled_df = display_df.style.apply(_highlight_comparison_row, axis=1)
+            st.dataframe(styled_df, use_container_width=True, hide_index=True, height=560)
+        else:
+            st.dataframe(display_df, use_container_width=True, hide_index=True, height=560)
 
 st.divider()
 st.markdown("#### Arşiv yönetimi")
