@@ -649,31 +649,40 @@ with st.container(border=True):
                 "eşleşmeyen hücreler boş bırakılır. Birebir aynı oranlar eşleşme sayılmaz."
             )
             st.caption("Renkler: SARI satır = referans maç · YEŞİL hücre = referansla rakam permütasyonu eşleşen pazar.")
-            ctl_sort, ctl_pct, ctl_cmp, ctl_limit = st.columns(4)
+            ctl_sort, ctl_home, ctl_away = st.columns(3)
             sort_mode = ctl_sort.selectbox(
                 "Sıralama",
                 ["En çok yeşil (eşleşen pazar) → az", "Eşleşme % yüksek → düşük"],
                 key="market_table_sort_mode",
             )
-            min_match_pct = ctl_pct.slider(
-                "Minimum eşleşme %", min_value=0, max_value=100, value=0, step=5,
-                key="market_table_min_match_pct",
+            _team_pool = [item for item in comparison_rows if not item[0] and item[1] > 0]
+            _home_names = sorted(
+                {str(item[3].get("Ev sahibi")).strip() for item in _team_pool
+                 if item[3].get("Ev sahibi") not in (None, "—")},
+                key=str.casefold,
             )
-            min_comparable = ctl_cmp.number_input(
-                "Minimum karşılaştırılan pazar", min_value=0, max_value=2000, value=0, step=1,
-                key="market_table_min_comparable",
+            _away_names = sorted(
+                {str(item[3].get("Deplasman")).strip() for item in _team_pool
+                 if item[3].get("Deplasman") not in (None, "—")},
+                key=str.casefold,
             )
-            row_limit = ctl_limit.number_input(
-                "Tabloda gösterilecek maç sayısı", min_value=10, max_value=5000, value=200, step=50,
-                key="market_table_row_limit",
+            home_team_pick = ctl_home.selectbox(
+                "Ev sahibi takım (sadece evde oynadığı maçlar)",
+                ["Tümü"] + _home_names,
+                key="market_table_home_team",
+            )
+            away_team_pick = ctl_away.selectbox(
+                "Deplasman takımı (sadece deplasmanda oynadığı maçlar)",
+                ["Tümü"] + _away_names,
+                key="market_table_away_team",
             )
             _before_filter = max(0, len(comparison_rows) - 1)
             comparison_rows = [
                 item for item in comparison_rows
                 if item[0] or (
                     item[1] > 0
-                    and (item[1] / item[2]) * 100 >= min_match_pct
-                    and item[2] >= min_comparable
+                    and (home_team_pick == "Tümü" or str(item[3].get("Ev sahibi") or "").strip() == home_team_pick)
+                    and (away_team_pick == "Tümü" or str(item[3].get("Deplasman") or "").strip() == away_team_pick)
                 )
             ]
             _after_filter = max(0, len(comparison_rows) - 1)
@@ -687,7 +696,8 @@ with st.container(border=True):
                         str(item[3].get("Tarih") or ""),
                     )
                 )
-            comparison_rows = comparison_rows[: int(row_limit) + 1]
+            # Tarayıcıyı/Styler'ı korumak için sabit üst sınır (kutu kaldırıldı).
+            comparison_rows = comparison_rows[:501]
             st.caption(
                 f"Eşleşmesi olan {_after_filter:,} / {_before_filter:,} karşılaştırılabilir maç · "
                 f"tabloda gösterilen: {max(0, len(comparison_rows) - 1):,} maç (+ referans)."
