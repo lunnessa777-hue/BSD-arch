@@ -39,6 +39,17 @@ def valid_date(value: str) -> date:
         raise argparse.ArgumentTypeError(f"Invalid date {value!r}; expected YYYY-MM-DD") from exc
 
 
+def get_value(item: dict, *keys: str):
+    """Return the first non-empty value for the supplied event field aliases."""
+    if not isinstance(item, dict):
+        return None
+    for key in keys:
+        value = item.get(key)
+        if value not in (None, ""):
+            return value
+    return None
+
+
 def atomic_gzip_json(path: Path, payload):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(path.suffix + ".tmp")
