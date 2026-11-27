@@ -4,7 +4,7 @@ on:
   push:
     paths:
       - "app.py"
-      - "streamlit_app.py"
+      - "streamlit_app 3.py"
       - "requirements.txt"
       - "STREAMLIT_DEPLOY.md"
       - "templates/**"
@@ -16,7 +16,7 @@ on:
   pull_request:
     paths:
       - "app.py"
-      - "streamlit_app.py"
+      - "streamlit_app 3.py"
       - "requirements.txt"
       - "STREAMLIT_DEPLOY.md"
       - "templates/**"
@@ -40,10 +40,10 @@ jobs:
       - name: Install app dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile Python application
-        run: python -m py_compile app.py streamlit_app.py scripts/archive_football.py
+        run: python -m py_compile app.py "streamlit_app 3.py" scripts/archive_football.py
       - name: Verify frontend files
         run: |
-          test -s streamlit_app.py
+          test -s "streamlit_app 3.py"
           test -s requirements.txt
           test -s STREAMLIT_DEPLOY.md
           test -s templates/index.html
@@ -75,7 +75,7 @@ jobs:
               webapp.api_get("events/")
               raise AssertionError("BSD API access should be disabled in the archive app.")
           except webapp.BSDAPIError as exc:
-              assert "devre dışı" in str(exc)
+              assert "BSD API" in str(exc) and "GitHub arşivi" in str(exc)
           assert client.post("/logout").status_code == 302
           assert client.get("/").status_code == 302
           print("Password gate checks passed.")
