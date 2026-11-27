@@ -9,6 +9,8 @@ on:
       - "STREAMLIT_DEPLOY.md"
       - "templates/**"
       - "static/**"
+      - "scripts/**"
+      - ".github/workflows/archive.yml"
       - "requirements-app.txt"
       - ".github/workflows/app-check.yml"
   pull_request:
@@ -19,6 +21,8 @@ on:
       - "STREAMLIT_DEPLOY.md"
       - "templates/**"
       - "static/**"
+      - "scripts/**"
+      - ".github/workflows/archive.yml"
       - "requirements-app.txt"
       - ".github/workflows/app-check.yml"
 
