@@ -24,10 +24,11 @@ def read_secret(name: str, default: str = "") -> str:
     except Exception:
         return default
 
-BSD_API_KEY = read_secret("BSD_API_KEY")
 APP_PASSWORD = read_secret("BSD_APP_PASSWORD")
 ARCHIVE_DIR = read_secret("BSD_ARCHIVE_DIR", "data/football")
-os.environ["BSD_API_KEY"] = BSD_API_KEY
+# Streamlit 3 is an archive-only viewer. BSD API collection runs separately
+# through the scheduled GitHub Actions archive workflow.
+os.environ["BSD_API_DISABLED"] = "1"
 os.environ["BSD_ARCHIVE_DIR"] = ARCHIVE_DIR
 
 import app as backend  # noqa: E402
