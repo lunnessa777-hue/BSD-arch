@@ -590,7 +590,6 @@ with st.container(border=True):
         }
         comparison_rows = []
         highlight_flags = []
-        _export_rows = []
         for source_row in base_rows:
             is_reference = bool(
                 reference_fixture_id
@@ -646,7 +645,8 @@ with st.container(border=True):
                 f"{max(0, len(comparison_rows) - 1):,} karşılaştırılabilir maç. "
                 "Sıralama: eşleşme yüzdesi azalan, eşleşen pazar sayısı azalan. "
                 "Eşleşme yüzdesi = eşleşen pazar / karşılaştırılabilen pazar. "
-                "Sıfır eşleşmeli maçlar da listelenir; karşılaştırılabilir pazarı olmayan maçlar dışarıda kalır."
+                "Tabloda yalnızca en az bir pazarda eşleşen maçlar ve eşleşen pazar sütunları yer alır; "
+                "eşleşmeyen hücreler boş bırakılır. Birebir aynı oranlar eşleşme sayılmaz."
             )
             st.caption("Renkler: SARI satır = referans maç · YEŞİL hücre = referansla rakam permütasyonu eşleşen pazar.")
             ctl_pct, ctl_cmp, ctl_limit = st.columns(3)
@@ -665,13 +665,16 @@ with st.container(border=True):
             _before_filter = max(0, len(comparison_rows) - 1)
             comparison_rows = [
                 item for item in comparison_rows
-                if item[0] or ((item[1] / item[2]) * 100 >= min_match_pct and item[2] >= min_comparable)
+                if item[0] or (
+                    item[1] > 0
+                    and (item[1] / item[2]) * 100 >= min_match_pct
+                    and item[2] >= min_comparable
+                )
             ]
             _after_filter = max(0, len(comparison_rows) - 1)
-            _export_rows = list(comparison_rows)  # Excel'e satır sınırı uygulanmadan yazılır
             comparison_rows = comparison_rows[: int(row_limit) + 1]
             st.caption(
-                f"Filtre sonrası {_after_filter:,} / {_before_filter:,} maç · "
+                f"Eşleşmesi olan {_after_filter:,} / {_before_filter:,} karşılaştırılabilir maç · "
                 f"tabloda gösterilen: {max(0, len(comparison_rows) - 1):,} maç (+ referans)."
             )
         else:
@@ -680,6 +683,15 @@ with st.container(border=True):
                 f"{len(comparison_rows):,} maç · {len(odds_columns):,} farklı pazar sütunu. "
                 "Karşılaştırma için üst bölümden referans maçı seçip oranlarını getir."
             )
+
+        if reference_identity_prices:
+            _matched_labels = set()
+            for _is_ref, _m, _c, _row, _flags in comparison_rows:
+                if not _is_ref:
+                    _matched_labels.update(_flags)
+            shown_odds_columns = [c for c in odds_columns if c in _matched_labels]
+        else:
+            shown_odds_columns = list(odds_columns)
 
         visible_rows = []
         highlight_flags = []
@@ -691,8 +703,11 @@ with st.container(border=True):
                 for key in ["Sıra", "Tarih", "Lig", "Ev sahibi", "Deplasman",
                             "İY Skoru", "MS Skoru", "HT/FT"]
             }
-            for column in odds_columns:
-                ordered[column] = row.get(column)
+            for column in shown_odds_columns:
+                if reference_identity_prices and not is_reference and column not in row_match_flags:
+                    ordered[column] = None  # eşleşmeyen hücre boş kalır
+                else:
+                    ordered[column] = row.get(column)
             if reference_identity_prices:
                 ordered["Eşleşen pazar"] = row.get("Eşleşen pazar")
                 ordered["Karşılaştırılan pazar"] = row.get("Karşılaştırılan pazar")
@@ -733,98 +748,6 @@ with st.container(border=True):
             st.dataframe(styled_df, use_container_width=True, hide_index=True, height=560)
         except Exception:
             st.dataframe(display_df, use_container_width=True, hide_index=True, height=560)
-
-        def _build_matches_excel(export_rows, odds_cols):
-            """Excel with ONLY permutation-matched markets: other cells stay empty."""
-            import io
-            from openpyxl import Workbook
-            from openpyxl.styles import Alignment, Font, PatternFill
-            from openpyxl.utils import get_column_letter
-
-            meta_cols = ["Tarih", "Lig", "Ev sahibi", "Deplasman", "İY Skoru", "MS Skoru", "HT/FT"]
-            matched_labels = set()
-            for ex_ref, ex_matched, _ex_cmp, _ex_row, ex_flags in export_rows:
-                if not ex_ref:
-                    matched_labels.update(ex_flags)
-            shown_cols = [c for c in odds_cols if c in matched_labels]
-            reference_item = next((it for it in export_rows if it[0]), None)
-            match_items = [it for it in export_rows if not it[0] and it[1] > 0]
-            if not match_items:
-                return None, 0
-
-            headers = ["Sıra"] + meta_cols + shown_cols + ["Eşleşen pazar", "Karşılaştırılan pazar", "Eşleşme %"]
-            wb = Workbook()
-            ws = wb.active
-            ws.title = "Eşleşmeler"
-            head_font = Font(name="Arial", bold=True, color="FFFFFF", size=10)
-            head_fill = PatternFill("solid", fgColor="1F3864")
-            ref_fill = PatternFill("solid", fgColor="FFF2CC")
-            hit_fill = PatternFill("solid", fgColor="C6EFCE")
-            body_font = Font(name="Arial", size=10)
-            for col_no, name in enumerate(headers, start=1):
-                cell = ws.cell(row=1, column=col_no, value=name)
-                cell.font, cell.fill = head_font, head_fill
-                cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-
-            out_row = 2
-            ordered_items = ([reference_item] if reference_item else []) + match_items
-            for number, (ex_ref, ex_matched, ex_cmp, ex_row, ex_flags) in enumerate(ordered_items, start=1):
-                values = [number] + [ex_row.get(c) for c in meta_cols]
-                for label in shown_cols:
-                    values.append(ex_row.get(label) if (ex_ref or label in ex_flags) else None)
-                values += [None if ex_ref else ex_matched, None if ex_ref else ex_cmp,
-                           None if ex_ref else ex_row.get("Eşleşme %")]
-                for col_no, value in enumerate(values, start=1):
-                    cell = ws.cell(row=out_row, column=col_no, value=value)
-                    cell.font = body_font
-                    cell.alignment = Alignment(horizontal="center", vertical="center")
-                    header = headers[col_no - 1]
-                    if header in shown_cols and value is not None:
-                        cell.number_format = "0.000"
-                        if ex_ref:
-                            cell.fill = ref_fill
-                        else:
-                            cell.fill = hit_fill
-                    elif ex_ref:
-                        cell.fill = ref_fill
-                    if header == "Eşleşme %" and value is not None:
-                        cell.number_format = "0.0%"
-                out_row += 1
-
-            ws.freeze_panes = ws.cell(row=2, column=6)
-            ws.row_dimensions[1].height = 60
-            for col_no, name in enumerate(headers, start=1):
-                width = 12 if name == "Sıra" else (18 if name in ("Lig", "Ev sahibi", "Deplasman") else 16)
-                ws.column_dimensions[get_column_letter(col_no)].width = width
-            buffer = io.BytesIO()
-            wb.save(buffer)
-            return buffer.getvalue(), len(match_items)
-
-        if reference_identity_prices and _export_rows:
-            if st.button("SADECE YEŞİL EŞLEŞENLERİ EXCEL'E HAZIRLA", key="market_table_prepare_excel"):
-                try:
-                    excel_bytes, excel_count = _build_matches_excel(_export_rows, odds_columns)
-                    st.session_state["market_table_excel"] = (excel_bytes, excel_count)
-                except ImportError:
-                    st.session_state["market_table_excel"] = (None, -1)
-            prepared = st.session_state.get("market_table_excel")
-            if prepared:
-                excel_bytes, excel_count = prepared
-                if excel_count == -1:
-                    st.warning("Excel için 'openpyxl' paketi gerekli. requirements.txt dosyasına openpyxl ekleyin.")
-                elif not excel_bytes:
-                    st.info("Excel'e yazılacak permütasyon eşleşmesi yok (birebir aynı oranlar eşleşme sayılmaz).")
-                else:
-                    _safe = re.sub(r"[^A-Za-z0-9]+", "_",
-                                   f"{selected_fixture.get('home_team')}_{selected_fixture.get('away_team')}").strip("_")
-                    st.download_button(
-                        f"EXCEL İNDİR ({excel_count:,} maç)",
-                        data=excel_bytes,
-                        file_name=f"eslesmeler_{_safe}.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        key="market_table_download_excel",
-                    )
-                    st.caption("Excel'de yalnızca eşleşen (yeşil) pazarlar yer alır; diğer hücreler boştur. Filtreleri değiştirdiysen butona tekrar bas.")
 
 st.divider()
 st.markdown("#### Arşiv yönetimi")
