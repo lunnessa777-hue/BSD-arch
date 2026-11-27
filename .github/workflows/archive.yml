@@ -1,8 +1,8 @@
-name: BSD football archive
+name: BSD football archive (5-hour refresh)
 
 on:
   schedule:
-    - cron: "0 23 * * *"
+    - cron: "0 */5 * * *"
   workflow_dispatch:
     inputs:
       start_date:
