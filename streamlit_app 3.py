@@ -32,6 +32,14 @@ os.environ["BSD_API_DISABLED"] = "1"
 os.environ["BSD_ARCHIVE_DIR"] = ARCHIVE_DIR
 
 import app as backend  # noqa: E402
+import importlib  # noqa: E402
+
+# Streamlit can keep an older copy of an imported module in memory after a deploy.
+if not hasattr(backend, "league_diagnostics"):
+    try:
+        backend = importlib.reload(backend)
+    except Exception:
+        pass
 
 
 st.markdown("""
@@ -248,23 +256,38 @@ if fixtures:
             f"· {selected_fixture.get('date') or 'Tarih belirtilmemiş'}"
         )
     else:
+        _fixture_leagues = sorted(
+            {_league_label(item) for item in fixtures if _league_label(item)}, key=str.casefold
+        )
+        visible_fixtures = fixtures
+        if len(_fixture_leagues) > 1:
+            _fixture_league_pick = st.multiselect(
+                "Lig filtresi (boş = tümü)",
+                _fixture_leagues,
+                key=f"fixture_league_filter_{hash(tuple(_fixture_leagues))}",
+            )
+            if _fixture_league_pick:
+                visible_fixtures = [item for item in fixtures if _league_label(item) in _fixture_league_pick]
         options = {
             f"{item['home_team']} – {item['away_team']}  |  {item.get('date') or 'Tarih belirtilmemiş'}  |  {_league_label(item) or 'Lig belirtilmemiş'}  |  ID: {item['id']}": item
-            for item in fixtures
+            for item in visible_fixtures
         }
-        labels = list(options)
-        selected_label = st.selectbox("Bulunan karşılaşmalar", labels)
-        selected = options[selected_label]
-        if st.button("MAÇI SEÇ VE ORANLARI GETİR", type="primary"):
-            with st.spinner("GitHub arşivindeki consensus oranları okunuyor..."):
-                try:
-                    markets = backend.get_archived_market_odds(selected["id"], selected.get("archive_type", "upcoming"))
-                    st.session_state["selected_fixture_id"] = selected["id"]
-                    st.session_state["selected_fixture"] = selected
-                    st.session_state["current_markets"] = markets
-                    st.session_state.pop("historical_results", None)
-                except backend.BSDAPIError as exc:
-                    st.error(str(exc))
+        if not options:
+            st.info("Seçilen lig(ler)de maç bulunamadı.")
+        else:
+            labels = list(options)
+            selected_label = st.selectbox("Bulunan karşılaşmalar", labels)
+            selected = options[selected_label]
+            if st.button("MAÇI SEÇ VE ORANLARI GETİR", type="primary"):
+                with st.spinner("GitHub arşivindeki consensus oranları okunuyor..."):
+                    try:
+                        markets = backend.get_archived_market_odds(selected["id"], selected.get("archive_type", "upcoming"))
+                        st.session_state["selected_fixture_id"] = selected["id"]
+                        st.session_state["selected_fixture"] = selected
+                        st.session_state["current_markets"] = markets
+                        st.session_state.pop("historical_results", None)
+                    except backend.BSDAPIError as exc:
+                        st.error(str(exc))
 
 current_markets = st.session_state.get("current_markets")
 selected_fixture = st.session_state.get("selected_fixture")
@@ -331,6 +354,15 @@ if "historical_results" in st.session_state:
                 key="historical_results_home_filter",
             )
 
+            historical_leagues = sorted(
+                {_league_label(item) for item in matches if _league_label(item)}, key=str.casefold
+            )
+            league_filter = st.multiselect(
+                "Lig filtresi (boş = tümü)",
+                historical_leagues,
+                key=f"historical_results_league_filter_{hash(tuple(historical_leagues))}",
+            )
+
             match_dates = [
                 match_date(item.get("date"))
                 for item in matches
@@ -354,6 +386,8 @@ if "historical_results" in st.session_state:
             filtered_matches = []
             for item in matches:
                 if home_filter != "Tüm ev sahipleri" and str(item.get("home_team") or "").strip() != home_filter:
+                    continue
+                if league_filter and _league_label(item) not in league_filter:
                     continue
                 item_date = match_date(item.get("date"))
                 if item_date is not None and (item_date < filter_start or item_date > filter_end):
@@ -569,7 +603,11 @@ with st.container(border=True):
         _date_min = min(_dated) if _dated else None
         _date_max = max(_dated) if _dated else None
 
-        flt_date, flt_ms, flt_ht = st.columns([1.2, 1, 1])
+        _league_names = sorted(
+            {str(item.get("Lig")).strip() for item in base_rows if item.get("Lig") not in (None, "—", "")},
+            key=str.casefold,
+        )
+        flt_date, flt_league, flt_ms, flt_ht = st.columns([1.2, 1, 1, 1])
         date_start = date_end = None
         with flt_date:
             if _date_min is not None:
@@ -586,6 +624,12 @@ with st.container(border=True):
                     date_start = date_end = picked_range
             else:
                 st.caption("Tarih bilgisi olan maç yok.")
+        with flt_league:
+            league_selected = st.multiselect(
+                "Lig (boş = tümü)",
+                _league_names,
+                key=f"market_table_league_{hash(tuple(_league_names))}",
+            )
         with flt_ms:
             ms_selected = st.multiselect(
                 "MS skoru (boş = tümü)", _score_options("MS Skoru"), key="market_table_ms_score"
@@ -604,6 +648,8 @@ with st.container(border=True):
                 item_date = match_date(item.get("Tarih"))
                 if item_date is None or item_date < date_start or item_date > date_end:
                     return False
+            if league_selected and str(item.get("Lig") or "").strip() not in league_selected:
+                return False
             if ms_selected and item.get("MS Skoru") not in ms_selected:
                 return False
             if ht_selected and item.get("İY Skoru") not in ht_selected:
@@ -612,9 +658,9 @@ with st.container(border=True):
 
         _rows_before_filters = len(base_rows)
         base_rows = [item for item in base_rows if _is_reference_row(item) or _passes_filters(item)]
-        if _date_filter_active or ms_selected or ht_selected:
+        if _date_filter_active or league_selected or ms_selected or ht_selected:
             st.caption(
-                f"Tarih/skor filtresi: {len(base_rows):,} / {_rows_before_filters:,} maç kaldı "
+                f"Tarih/lig/skor filtresi: {len(base_rows):,} / {_rows_before_filters:,} maç kaldı "
                 "(referans maç her zaman listede kalır)."
             )
 
@@ -881,5 +927,16 @@ with st.expander("Lig adı teşhisi"):
             with st.spinner("Arşiv taranıyor..."):
                 st.json(backend.league_diagnostics())
         else:
-            st.warning("Güncel app.py yüklenmemiş: league_diagnostics fonksiyonu bulunamadı.")
+            _backend_file = Path(getattr(backend, "__file__", "") or "")
+            _file_has_new_code = False
+            try:
+                _file_has_new_code = _backend_file.exists() and "def league_diagnostics" in _backend_file.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                pass
+            st.warning("league_diagnostics fonksiyonu bulunamadı.")
+            st.write(f"Uygulamanın kullandığı app.py: `{_backend_file}`")
+            if _file_has_new_code:
+                st.info("Dosya güncel ama bellekteki eski sürüm kullanılıyor. Sağ alttaki Manage app → Reboot app ile uygulamayı yeniden başlat.")
+            else:
+                st.error("Bu yoldaki app.py eski sürüm. Güncel app.py dosyasını GitHub'a, streamlit_app.py ile AYNI klasöre ve adı tam olarak 'app.py' olacak şekilde yükle, sonra Reboot app yap.")
 st.caption("BSD Analytics · Private archive · Consensus odds")
