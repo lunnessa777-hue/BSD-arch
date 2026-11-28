@@ -404,14 +404,14 @@ with st.container(border=True):
             return " | ".join(label_parts)
 
         def _digit_signature(value):
-            """Normalize odds to three decimals and compare all digits as a multiset."""
+            """Whole part must be equal; the three decimals are compared as a multiset (1.374 ~ 1.347, not 3.174)."""
             try:
                 number = Decimal(str(value).strip().replace(",", "."))
                 if not number.is_finite() or number <= 1:
                     return None
                 fixed = number.quantize(Decimal("0.001"))
-                digits = re.sub(r"\D", "", format(fixed, ".3f"))
-                return "".join(sorted(digits))
+                whole, decimals = format(fixed, ".3f").split(".")
+                return f"{whole}.{''.join(sorted(decimals))}"
             except (InvalidOperation, TypeError, ValueError):
                 return None
 
