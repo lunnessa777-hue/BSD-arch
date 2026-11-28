@@ -236,6 +236,90 @@ if fixtures:
                 except backend.BSDAPIError as exc:
                     st.error(str(exc))
 
+import re
+from decimal import Decimal, InvalidOperation
+
+
+def _digit_signature(value):
+    """Digit-permutation key: the whole part must stay the same, only the three
+    decimals may change order (1.374 ~ 1.347, but 1.374 is NOT 3.174)."""
+    try:
+        number = Decimal(str(value).strip().replace(",", "."))
+        if not number.is_finite() or number <= 1:
+            return None
+        fixed = number.quantize(Decimal("0.001"))
+        whole, decimals = format(fixed, ".3f").split(".")
+        return f"{whole}.{''.join(sorted(decimals))}"
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def _same_odds(left, right):
+    """True when two odds are the same number (3-decimal precision)."""
+    try:
+        return round(float(left), 3) == round(float(right), 3)
+    except (TypeError, ValueError):
+        return False
+
+
+HISTORICAL_TOLERANCES = (0.02, 0.03, 0.04)
+
+
+def _rank_by_closeness(current_markets, exclude_event_id=None):
+    """Rank historical matches by how close their market odds are.
+
+    Only market columns present in BOTH matches are compared (no division by 64).
+    Per-market closeness = 1 - |a - b| / max(a, b). Benzerlik % is the mean of
+    these over the common markets. In addition, for every tolerance in
+    HISTORICAL_TOLERANCES the number of markets whose absolute odds difference is
+    within +/- tolerance is stored.
+    """
+    history, stats = backend.historical_market_index()
+    if not current_markets:
+        return [], stats
+    total = len(current_markets)
+    ranked = []
+    for entry in history:
+        if exclude_event_id is not None and str(entry.get("event_id")) == str(exclude_event_id):
+            continue
+        old = entry["markets"]
+        scores = []
+        tolerance_counts = {f"{t:.2f}": 0 for t in HISTORICAL_TOLERANCES}
+        for identity, current in current_markets.items():
+            previous = old.get(identity)
+            if previous is None:
+                continue
+            try:
+                a = float(current["price"])
+                b = float(previous["price"])
+            except (TypeError, ValueError, KeyError):
+                continue
+            denominator = max(a, b)
+            if denominator <= 0:
+                continue
+            difference = round(abs(a - b), 3)
+            scores.append(max(0.0, 1.0 - difference / denominator) * 100.0)
+            for t in HISTORICAL_TOLERANCES:
+                if difference <= t:
+                    tolerance_counts[f"{t:.2f}"] += 1
+        if not scores:
+            continue
+        comparable = len(scores)
+        ranked.append({
+            **{k: v for k, v in entry.items() if k != "markets"},
+            "similarity_pct": round(sum(scores) / comparable, 2),
+            "matched_selections": tolerance_counts["0.02"],
+            "total_selections": comparable,
+            "coverage_pct": round(comparable / total * 100.0, 2),
+            "tolerance_matches": tolerance_counts,
+        })
+    ranked.sort(
+        key=lambda x: (x["similarity_pct"], x["matched_selections"], str(x.get("date") or "")),
+        reverse=True,
+    )
+    return ranked, stats
+
+
 current_markets = st.session_state.get("current_markets")
 selected_fixture = st.session_state.get("selected_fixture")
 if current_markets is not None and selected_fixture:
@@ -260,7 +344,9 @@ if current_markets is not None and selected_fixture:
             st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
         if st.button("TÜM PAZARLARLA GEÇMİŞ MAÇLARI KARŞILAŞTIR  →", type="primary", use_container_width=True, disabled=not bool(current_markets)):
             with st.spinner("Tüm pazarlar tarihsel açılış oranlarıyla karşılaştırılıyor..."):
-                ranked, stats = backend.rank_historical_market_matches(current_markets)
+                ranked, stats = _rank_by_closeness(
+                    current_markets, exclude_event_id=selected_fixture.get("id")
+                )
                 st.session_state["historical_results"] = ranked
                 st.session_state["historical_stats"] = stats
                 st.session_state["searched_market_count"] = len(current_markets)
@@ -333,12 +419,42 @@ if "historical_results" in st.session_state:
                 filtered_matches.append(item)
 
             st.caption(f"Filtre sonucu: {len(filtered_matches)} / {len(matches)} maç")
+            tol_col, sort_col = st.columns(2)
+            tolerance_pick = tol_col.selectbox(
+                "Tolerans (oran farkı ±)",
+                [f"{t:.2f}" for t in HISTORICAL_TOLERANCES],
+                key="historical_results_tolerance",
+            )
+            sort_pick = sort_col.selectbox(
+                "Sıralama",
+                ["Benzerlik % (oran yakınlığı)", "Tolerans eşleşme %"],
+                key="historical_results_sort",
+            )
+
+            def _tol_matches(entry):
+                return (entry.get("tolerance_matches") or {}).get(tolerance_pick, 0)
+
+            def _tol_pct(entry):
+                comparable_count = entry.get("total_selections") or 0
+                return _tol_matches(entry) / comparable_count * 100.0 if comparable_count else 0.0
+
+            if sort_pick.startswith("Tolerans"):
+                filtered_matches.sort(
+                    key=lambda entry: (_tol_pct(entry), _tol_matches(entry), entry["similarity_pct"], str(entry.get("date") or "")),
+                    reverse=True,
+                )
+            else:
+                filtered_matches.sort(
+                    key=lambda entry: (entry["similarity_pct"], _tol_matches(entry), str(entry.get("date") or "")),
+                    reverse=True,
+                )
             table_rows = []
             for rank, item in enumerate(filtered_matches, start=1):
                 table_rows.append({
                     "Sıra": rank,
                     "Benzerlik": f"{item['similarity_pct']:.1f}%",
-                    "Eşleşen seçim": f"{item['matched_selections']}/{item['total_selections']}",
+                    f"Tolerans ±{tolerance_pick}": f"{_tol_matches(item)}/{item['total_selections']}",
+                    "Tolerans eşleşme %": f"{_tol_pct(item):.1f}%",
                     "Pazar kapsamı": f"{item['coverage_pct']:.1f}%",
                     "Tarih": item.get("date") or "—",
                     "Lig": item.get("league") or "—",
@@ -369,13 +485,15 @@ if "historical_results" in st.session_state:
             f"Arşiv taraması: {stats.get('events_seen', 0):,} maç · "
             f"İndekse alınan: {stats.get('indexed', 0):,} maç · "
             f"Toplam açılış pazar seçimi: {stats.get('market_selections', 0):,}. "
-            "Benzerlik; eşleşen seçimlerin oran farkı ve bulunmayan pazarların sıfır katkısı üzerinden hesaplanır."
+            "Benzerlik = iki maçta da bulunan pazarların oran yakınlığı ortalaması (1 − fark ÷ büyük oran); "
+            "bulunmayan pazarlar hesaba katılmaz, 64'e bölünmez. "
+            "Tolerans = oran farkı seçilen değer (±0.02 / 0.03 / 0.04) içinde kalan pazar sayısı ÷ ortak pazar sayısı."
         )
 
 
 with st.container(border=True):
     st.markdown("#### 05 · Tüm pazarlar oran tablosu")
-    st.caption("GitHub arşivindeki maçlar ve tüm açılış/kapanış oranları. Referans maç seçildiğinde aynı pazarlar karşılaştırılır; tüm karşılaştırılabilir maçlar eşleşme yüzdesine göre sıralanır.")
+    st.caption("GitHub arşivindeki maçlar ve tüm açılış/kapanış oranları. Referans maç seçildiğinde aynı pazarlar karşılaştırılır; tüm karşılaştırılabilir maçlar eşleşme yüzdesine göre sıralanır. Eşleşme yöntemi seçilebilir: rakam permütasyonu (tam kısım aynı, virgülden sonraki rakamlar yer değiştirebilir, birebir aynı oranlar eşleşme sayılmaz) ya da oran toleransı (±0.02 / 0.03 / 0.04).")
     with st.spinner("Arşivdeki tüm pazar oranları tabloya hazırlanıyor..."):
         market_matches, market_stats = backend.historical_market_index()
 
@@ -402,25 +520,6 @@ with st.container(border=True):
             identity_tag = hashlib.sha1(str(base_identity).encode("utf-8")).hexdigest()[:8]
             label_parts.append(f"ID {identity_tag}")
             return " | ".join(label_parts)
-
-        def _digit_signature(value):
-            """Normalize odds to three decimals and compare all digits as a multiset."""
-            try:
-                number = Decimal(str(value).strip().replace(",", "."))
-                if not number.is_finite() or number <= 1:
-                    return None
-                fixed = number.quantize(Decimal("0.001"))
-                digits = re.sub(r"\D", "", format(fixed, ".3f"))
-                return "".join(sorted(digits))
-            except (InvalidOperation, TypeError, ValueError):
-                return None
-
-        def _same_odds(left, right):
-            """True when two odds are the same number (3-decimal precision)."""
-            try:
-                return round(float(left), 3) == round(float(right), 3)
-            except (TypeError, ValueError):
-                return False
 
         market_labels = {}
         for match in market_matches:
@@ -588,6 +687,24 @@ with st.container(border=True):
                 "(referans maç her zaman listede kalır)."
             )
 
+        match_method = st.selectbox(
+            "Eşleşme yöntemi",
+            [
+                "Rakam permütasyonu (tam kısım aynı)",
+                "Oran toleransı ±0.02",
+                "Oran toleransı ±0.03",
+                "Oran toleransı ±0.04",
+            ],
+            key="market_table_match_method",
+        )
+        tolerance_value = float(match_method.rsplit("±", 1)[1]) if "±" in match_method else None
+
+        def _within_tolerance(left, right, tolerance):
+            try:
+                return round(abs(float(left) - float(right)), 3) <= tolerance
+            except (TypeError, ValueError):
+                return False
+
         reference_signatures = {
             identity: _digit_signature(price)
             for identity, price in reference_identity_prices.items()
@@ -608,14 +725,22 @@ with st.container(border=True):
                 for identity, target_signature in reference_signatures.items():
                     if target_signature is None:
                         continue
-                    candidate_signature = _digit_signature(candidate_prices.get(identity))
+                    candidate_price = candidate_prices.get(identity)
+                    candidate_signature = _digit_signature(candidate_price)
                     if candidate_signature is None:
                         continue
                     comparable += 1
-                    # Rakam permütasyonu eşleşmesi; birebir aynı oranlar (1.015 = 1.015) eşleşme sayılmaz.
-                    if candidate_signature == target_signature and not _same_odds(
-                        candidate_prices.get(identity), reference_identity_prices.get(identity)
-                    ):
+                    if tolerance_value is not None:
+                        # Toleransta oran farkı ±tolerans içindeyse eşleşir (aynı oran dahil).
+                        is_match = _within_tolerance(
+                            candidate_price, reference_identity_prices.get(identity), tolerance_value
+                        )
+                    else:
+                        # Rakam permütasyonu: tam kısım aynı; birebir aynı oranlar eşleşme sayılmaz.
+                        is_match = candidate_signature == target_signature and not _same_odds(
+                            candidate_price, reference_identity_prices.get(identity)
+                        )
+                    if is_match:
                         matched += 1
                         row_match_flags[reference_identity_labels[identity]] = True
 
@@ -652,7 +777,7 @@ with st.container(border=True):
                 "Tabloda yalnızca en az bir pazarda eşleşen maçlar ve eşleşen pazar sütunları yer alır; "
                 "eşleşmeyen hücreler boş bırakılır. Birebir aynı oranlar eşleşme sayılmaz."
             )
-            st.caption("Renkler: SARI satır = referans maç · YEŞİL hücre = referansla rakam permütasyonu eşleşen pazar.")
+            st.caption("Renkler: SARI satır = referans maç · YEŞİL hücre = seçilen eşleşme yöntemine göre referansla eşleşen pazar.")
             ctl_sort, ctl_home, ctl_away = st.columns(3)
             sort_mode = ctl_sort.selectbox(
                 "Sıralama",
