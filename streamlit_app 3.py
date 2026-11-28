@@ -776,10 +776,43 @@ with st.container(border=True):
                 "(referans maç her zaman listede kalır)."
             )
 
+        # --- 05'i güçlendirme ayarları ---
+        MARKET_TABLE_MIN_COVERAGE = 0.5  # maçın, referansın kullanılabilir pazarlarının en az yarısını paylaşması gerekir
+        ctl_method, ctl_min_odds = st.columns([2, 1])
+        match_method = ctl_method.selectbox(
+            "Eşleşme yöntemi",
+            [
+                "Oran toleransı ±0.03 (önerilen)",
+                "Oran toleransı ±0.02",
+                "Oran toleransı ±0.04",
+                "Rakam permütasyonu (tam kısım aynı)",
+            ],
+            key="market_table_match_method",
+        )
+        min_trivial_odds = ctl_min_odds.number_input(
+            "Önemsiz pazar sınırı (oran bunun altındaysa sayılmaz)",
+            min_value=1.0, max_value=3.0, value=1.10, step=0.05,
+            key="market_table_min_odds",
+        )
+        tolerance_value = float(match_method.split("±")[1][:4]) if "±" in match_method else None
+
+        def _within_tolerance(left, right, tolerance):
+            try:
+                return round(abs(float(left) - float(right)), 3) <= tolerance
+            except (TypeError, ValueError):
+                return False
+
         reference_signatures = {
             identity: _digit_signature(price)
             for identity, price in reference_identity_prices.items()
         }
+        from math import ceil as _ceil
+        # Neredeyse kesin (çok düşük oranlı) pazarlar her maçta eşleşip yüzdeyi şişirdiği için hesaba katılmaz.
+        _usable_reference = {
+            identity for identity, price in reference_identity_prices.items()
+            if reference_signatures.get(identity) is not None and price >= min_trivial_odds
+        }
+        _min_comparable = max(1, _ceil(len(_usable_reference) * MARKET_TABLE_MIN_COVERAGE))
         comparison_rows = []
         highlight_flags = []
         for source_row in base_rows:
@@ -793,17 +826,32 @@ with st.container(border=True):
                 matched = 0
                 comparable = 0
                 candidate_prices = source_row.get("_market_prices_by_identity", {})
+                closeness_scores = []
                 for identity, target_signature in reference_signatures.items():
-                    if target_signature is None:
+                    if identity not in _usable_reference:
                         continue
-                    candidate_signature = _digit_signature(candidate_prices.get(identity))
+                    candidate_price = candidate_prices.get(identity)
+                    candidate_signature = _digit_signature(candidate_price)
                     if candidate_signature is None:
                         continue
                     comparable += 1
-                    # Rakam permütasyonu eşleşmesi; birebir aynı oranlar (1.015 = 1.015) eşleşme sayılmaz.
-                    if candidate_signature == target_signature and not _same_odds(
-                        candidate_prices.get(identity), reference_identity_prices.get(identity)
-                    ):
+                    reference_price = reference_identity_prices.get(identity)
+                    try:
+                        _high = max(float(reference_price), float(candidate_price))
+                        closeness_scores.append(
+                            max(0.0, 1.0 - abs(float(reference_price) - float(candidate_price)) / _high)
+                        )
+                    except (TypeError, ValueError, ZeroDivisionError):
+                        pass
+                    if tolerance_value is not None:
+                        # Toleransta fark ±tolerans içindeyse eşleşir (birebir aynı oran dahil).
+                        is_match = _within_tolerance(candidate_price, reference_price, tolerance_value)
+                    else:
+                        # Rakam permütasyonu: tam kısım aynı; birebir aynı oranlar eşleşme sayılmaz.
+                        is_match = candidate_signature == target_signature and not _same_odds(
+                            candidate_price, reference_price
+                        )
+                    if is_match:
                         matched += 1
                         row_match_flags[reference_identity_labels[identity]] = True
 
@@ -811,12 +859,16 @@ with st.container(border=True):
                     row["Eşleşen pazar"] = None
                     row["Karşılaştırılan pazar"] = None
                     row["Eşleşme %"] = None
-                elif comparable > 0:
+                    row["Ort. yakınlık %"] = None
+                elif comparable > 0 and comparable >= _min_comparable:
                     row["Eşleşen pazar"] = matched
                     row["Karşılaştırılan pazar"] = comparable
                     row["Eşleşme %"] = matched / comparable
+                    row["Ort. yakınlık %"] = (
+                        sum(closeness_scores) / len(closeness_scores) if closeness_scores else None
+                    )
                 else:
-                    # No comparable market: this match is not part of the comparison set.
+                    # Ortak pazar yok ya da referansın pazarlarının yarısından az: karşılaştırma dışı.
                     continue
             comparison_rows.append((is_reference, matched if reference_identity_prices and not is_reference else 0,
                                     comparable if reference_identity_prices and not is_reference else 0,
@@ -827,6 +879,7 @@ with st.container(border=True):
                 key=lambda item: (
                     0 if item[0] else 1,
                     -(item[1] / item[2]) if item[2] else 0,
+                    -(item[3].get("Ort. yakınlık %") or 0),
                     -item[1],
                     str(item[3].get("Tarih") or ""),
                 )
@@ -838,9 +891,15 @@ with st.container(border=True):
                 "Sıralama: aşağıdaki \"Sıralama\" seçimine göre (varsayılan: en çok yeşil, eşitlikte yüksek yüzde). "
                 "Eşleşme yüzdesi = eşleşen pazar / karşılaştırılabilen pazar. "
                 "Tabloda yalnızca en az bir pazarda eşleşen maçlar ve eşleşen pazar sütunları yer alır; "
-                "eşleşmeyen hücreler boş bırakılır. Birebir aynı oranlar eşleşme sayılmaz."
+                "eşleşmeyen hücreler boş bırakılır."
             )
-            st.caption("Renkler: SARI satır = referans maç · YEŞİL hücre = referansla rakam permütasyonu eşleşen pazar.")
+            st.caption("Renkler: SARI satır = referans maç · YEŞİL hücre = seçilen eşleşme yöntemine göre referansla eşleşen pazar.")
+            st.caption(
+                f"Güçlendirme: oranı {min_trivial_odds:.2f}'in altındaki (neredeyse kesin) pazarlar sayılmaz; "
+                f"referansın kullanılabilir pazarlarının en az %{int(MARKET_TABLE_MIN_COVERAGE * 100)}'ini paylaşmayan maçlar listelenmez. "
+                "Ort. yakınlık % = ortak pazarlarda oranların birbirine ortalama yakınlığı; eşit yüzdelerde sıralamayı belirler. "
+                "Tolerans yönteminde birebir aynı oran da eşleşir, permütasyonda eşleşmez."
+            )
             ctl_sort, ctl_home, ctl_away = st.columns(3)
             sort_mode = ctl_sort.selectbox(
                 "Sıralama",
@@ -892,6 +951,7 @@ with st.container(border=True):
                         0 if item[0] else 1,
                         -item[1],
                         -(item[1] / item[2]) if item[2] else 0,
+                        -(item[3].get("Ort. yakınlık %") or 0),
                         str(item[3].get("Tarih") or ""),
                     )
                 )
@@ -985,6 +1045,7 @@ with st.container(border=True):
                 ordered["Eşleşen pazar"] = row.get("Eşleşen pazar")
                 ordered["Karşılaştırılan pazar"] = row.get("Karşılaştırılan pazar")
                 ordered["Eşleşme %"] = row.get("Eşleşme %")
+                ordered["Ort. yakınlık %"] = row.get("Ort. yakınlık %")
             visible_rows.append(ordered)
             highlight_flags.append((is_reference, row_match_flags))
 
@@ -1016,8 +1077,9 @@ with st.container(border=True):
             except Exception:
                 pass
             styled_df = display_df.style.apply(_match_styles, axis=None)
-            if "Eşleşme %" in display_df.columns:
-                styled_df = styled_df.format({"Eşleşme %": "{:.1%}"}, na_rep="")
+            _pct_formats = {c: "{:.1%}" for c in ("Eşleşme %", "Ort. yakınlık %") if c in display_df.columns}
+            if _pct_formats:
+                styled_df = styled_df.format(_pct_formats, na_rep="")
             st.dataframe(styled_df, use_container_width=True, hide_index=True, height=560)
         except Exception:
             st.dataframe(display_df, use_container_width=True, hide_index=True, height=560)
