@@ -289,6 +289,68 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
+PREDICTION_TOLERANCE = 0.03      # ±0.03 absolute odds difference (exact odds are included)
+PREDICTION_MIN_COVERAGE = 0.5    # a candidate must share at least half of the reference markets
+
+
+def _predict_scores(current_markets, exclude_event_id=None):
+    """Scan every archived match and return the 2 with the highest match %.
+
+    A market matches when the odds are exactly equal or differ by at most
+    PREDICTION_TOLERANCE. Match % = matching markets / markets present in both
+    matches. Only matches with a known full-time score can be candidates.
+    """
+    from math import ceil
+
+    history, _stats = backend.historical_market_index()
+    reference = {}
+    for identity, item in (current_markets or {}).items():
+        try:
+            reference[identity] = float(item["price"])
+        except (TypeError, ValueError, KeyError):
+            continue
+    total = len(reference)
+    if not total:
+        return []
+    min_common = max(1, ceil(total * PREDICTION_MIN_COVERAGE))
+    candidates = []
+    for entry in history:
+        if exclude_event_id is not None and str(entry.get("event_id")) == str(exclude_event_id):
+            continue
+        if entry.get("home_score") is None or entry.get("away_score") is None:
+            continue
+        old = entry["markets"]
+        common = exact = within = 0
+        for identity, ref_price in reference.items():
+            previous = old.get(identity)
+            if previous is None:
+                continue
+            try:
+                price = float(previous["price"])
+            except (TypeError, ValueError, KeyError):
+                continue
+            common += 1
+            difference = round(abs(ref_price - price), 3)
+            if difference == 0:
+                exact += 1
+            if difference <= PREDICTION_TOLERANCE:
+                within += 1
+        if common < min_common:
+            continue
+        candidates.append({
+            "pct": within / common * 100.0,
+            "exact": exact,
+            "within": within,
+            "common": common,
+            "entry": entry,
+        })
+    candidates.sort(
+        key=lambda c: (c["pct"], c["within"], c["exact"], str(c["entry"].get("date") or "")),
+        reverse=True,
+    )
+    return candidates[:2]
+
+
 current_markets = st.session_state.get("current_markets")
 selected_fixture = st.session_state.get("selected_fixture")
 if current_markets is not None and selected_fixture:
@@ -311,6 +373,56 @@ if current_markets is not None and selected_fixture:
             st.caption("Kaynak: BSD consensus. Her satır bir pazar + seçim + varsa çizgi/periyot kombinasyonudur.")
         else:
             st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
+        st.markdown("##### Tahmin skor")
+        if current_markets:
+            _predict_key = (str(selected_fixture.get("id")), len(current_markets))
+            if st.session_state.get("prediction_cache_key") != _predict_key:
+                st.session_state["prediction_cache"] = _predict_scores(
+                    current_markets, exclude_event_id=selected_fixture.get("id")
+                )
+                st.session_state["prediction_cache_key"] = _predict_key
+            _top_matches = st.session_state.get("prediction_cache") or []
+
+            def _goal_text(value):
+                try:
+                    return str(int(float(value)))
+                except (TypeError, ValueError):
+                    return "?"
+
+            if not _top_matches:
+                st.info("Yeterli ortak pazarı olan, skoru bilinen geçmiş maç bulunamadı.")
+            else:
+                _score_cols = st.columns(len(_top_matches))
+                for _idx, (_col, _cand) in enumerate(zip(_score_cols, _top_matches), start=1):
+                    _entry = _cand["entry"]
+                    _col.metric(
+                        f"Tahmin skor {_idx}" + (" (en yüksek %)" if _idx == 1 else ""),
+                        f"{_goal_text(_entry.get('home_score'))}–{_goal_text(_entry.get('away_score'))}",
+                    )
+                st.dataframe(
+                    [
+                        {
+                            "Sıra": _idx,
+                            "Tahmin skor": f"{_goal_text(_c['entry'].get('home_score'))}–{_goal_text(_c['entry'].get('away_score'))}",
+                            "Eşleşme %": f"{_c['pct']:.1f}%",
+                            "Tam oran": _c["exact"],
+                            f"±{PREDICTION_TOLERANCE:.2f} içinde": _c["within"],
+                            "Ortak pazar": _c["common"],
+                            "Ev sahibi": _c["entry"].get("home_team") or "—",
+                            "Deplasman": _c["entry"].get("away_team") or "—",
+                            "Tarih": _c["entry"].get("date") or "—",
+                            "Lig": _league_label(_c["entry"]) or "—",
+                        }
+                        for _idx, _c in enumerate(_top_matches, start=1)
+                    ],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+                st.caption(
+                    f"Arşivdeki tüm maçlar, bu maçın {len(current_markets)} pazar oranıyla tam oran ve ±{PREDICTION_TOLERANCE:.2f} toleransla "
+                    "karşılaştırıldı. Eşleşme % = eşleşen pazar ÷ iki maçta da bulunan pazar. "
+                    "Yalnızca pazarların en az yarısını paylaşan ve skoru bilinen maçlar aday sayılır."
+                )
         if st.button("TÜM PAZARLARLA GEÇMİŞ MAÇLARI KARŞILAŞTIR  →", type="primary", use_container_width=True, disabled=not bool(current_markets)):
             with st.spinner("Tüm pazarlar tarihsel açılış oranlarıyla karşılaştırılıyor..."):
                 ranked, stats = backend.rank_historical_market_matches(current_markets)
