@@ -236,6 +236,80 @@ if fixtures:
                 except backend.BSDAPIError as exc:
                     st.error(str(exc))
 
+import re
+from decimal import Decimal, InvalidOperation
+
+
+def _digit_signature(value):
+    """Digit-permutation key: the whole part must stay the same, only the three
+    decimals may change order (1.374 ~ 1.347, but 1.374 is NOT 3.174)."""
+    try:
+        number = Decimal(str(value).strip().replace(",", "."))
+        if not number.is_finite() or number <= 1:
+            return None
+        fixed = number.quantize(Decimal("0.001"))
+        whole, decimals = format(fixed, ".3f").split(".")
+        return f"{whole}.{''.join(sorted(decimals))}"
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def _same_odds(left, right):
+    """True when two odds are the same number (3-decimal precision)."""
+    try:
+        return round(float(left), 3) == round(float(right), 3)
+    except (TypeError, ValueError):
+        return False
+
+
+def _rank_by_digit_permutation(current_markets, exclude_event_id=None):
+    """Rank historical matches by digit-permutation matching of market odds.
+
+    Every market column present in BOTH matches is compared with _digit_signature
+    (same whole part, decimals in any order). Identical odds are not counted as a
+    match. Percentage = matched columns / columns present in both matches; markets
+    missing in the historical match are not counted (no division by 64).
+    """
+    history, stats = backend.historical_market_index()
+    if not current_markets:
+        return [], stats
+    reference = {
+        identity: (item.get("price"), _digit_signature(item.get("price")))
+        for identity, item in current_markets.items()
+    }
+    total = len(current_markets)
+    ranked = []
+    for entry in history:
+        if exclude_event_id is not None and str(entry.get("event_id")) == str(exclude_event_id):
+            continue
+        old = entry["markets"]
+        comparable = 0
+        matched = 0
+        for identity, (ref_price, ref_sig) in reference.items():
+            previous = old.get(identity)
+            if previous is None or ref_sig is None:
+                continue
+            candidate_sig = _digit_signature(previous.get("price"))
+            if candidate_sig is None:
+                continue
+            comparable += 1
+            if candidate_sig == ref_sig and not _same_odds(ref_price, previous.get("price")):
+                matched += 1
+        if comparable and matched:
+            ranked.append({
+                **{k: v for k, v in entry.items() if k != "markets"},
+                "similarity_pct": round(matched / comparable * 100.0, 2),
+                "matched_selections": matched,
+                "total_selections": comparable,
+                "coverage_pct": round(comparable / total * 100.0, 2),
+            })
+    ranked.sort(
+        key=lambda x: (x["similarity_pct"], x["matched_selections"], str(x.get("date") or "")),
+        reverse=True,
+    )
+    return ranked, stats
+
+
 current_markets = st.session_state.get("current_markets")
 selected_fixture = st.session_state.get("selected_fixture")
 if current_markets is not None and selected_fixture:
@@ -260,7 +334,9 @@ if current_markets is not None and selected_fixture:
             st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
         if st.button("TÜM PAZARLARLA GEÇMİŞ MAÇLARI KARŞILAŞTIR  →", type="primary", use_container_width=True, disabled=not bool(current_markets)):
             with st.spinner("Tüm pazarlar tarihsel açılış oranlarıyla karşılaştırılıyor..."):
-                ranked, stats = backend.rank_historical_market_matches(current_markets)
+                ranked, stats = _rank_by_digit_permutation(
+                    current_markets, exclude_event_id=selected_fixture.get("id")
+                )
                 st.session_state["historical_results"] = ranked
                 st.session_state["historical_stats"] = stats
                 st.session_state["searched_market_count"] = len(current_markets)
@@ -369,13 +445,15 @@ if "historical_results" in st.session_state:
             f"Arşiv taraması: {stats.get('events_seen', 0):,} maç · "
             f"İndekse alınan: {stats.get('indexed', 0):,} maç · "
             f"Toplam açılış pazar seçimi: {stats.get('market_selections', 0):,}. "
-            "Benzerlik; eşleşen seçimlerin oran farkı ve bulunmayan pazarların sıfır katkısı üzerinden hesaplanır."
+            "Benzerlik = rakam permütasyonuyla eşleşen pazar sayısı ÷ iki maçta da bulunan pazar sayısı. "
+            "Tam kısım aynı olmalı, virgülden sonraki rakamlar yer değiştirebilir (1.374 ~ 1.347). "
+            "Birebir aynı oranlar eşleşme sayılmaz; maçta bulunmayan pazarlar hesaba katılmaz."
         )
 
 
 with st.container(border=True):
     st.markdown("#### 05 · Tüm pazarlar oran tablosu")
-    st.caption("GitHub arşivindeki maçlar ve tüm açılış/kapanış oranları. Referans maç seçildiğinde aynı pazarlar karşılaştırılır; tüm karşılaştırılabilir maçlar eşleşme yüzdesine göre sıralanır.")
+    st.caption("GitHub arşivindeki maçlar ve tüm açılış/kapanış oranları. Referans maç seçildiğinde aynı pazarlar karşılaştırılır; tüm karşılaştırılabilir maçlar eşleşme yüzdesine göre sıralanır. Eşleşme kuralı: tam kısım aynı, virgülden sonraki rakamlar yer değiştirebilir (1.374 ~ 1.347); birebir aynı oranlar eşleşme sayılmaz.")
     with st.spinner("Arşivdeki tüm pazar oranları tabloya hazırlanıyor..."):
         market_matches, market_stats = backend.historical_market_index()
 
@@ -402,25 +480,6 @@ with st.container(border=True):
             identity_tag = hashlib.sha1(str(base_identity).encode("utf-8")).hexdigest()[:8]
             label_parts.append(f"ID {identity_tag}")
             return " | ".join(label_parts)
-
-        def _digit_signature(value):
-            """Normalize odds to three decimals and compare all digits as a multiset."""
-            try:
-                number = Decimal(str(value).strip().replace(",", "."))
-                if not number.is_finite() or number <= 1:
-                    return None
-                fixed = number.quantize(Decimal("0.001"))
-                digits = re.sub(r"\D", "", format(fixed, ".3f"))
-                return "".join(sorted(digits))
-            except (InvalidOperation, TypeError, ValueError):
-                return None
-
-        def _same_odds(left, right):
-            """True when two odds are the same number (3-decimal precision)."""
-            try:
-                return round(float(left), 3) == round(float(right), 3)
-            except (TypeError, ValueError):
-                return False
 
         market_labels = {}
         for match in market_matches:
