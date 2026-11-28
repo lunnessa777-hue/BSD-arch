@@ -778,29 +778,59 @@ with st.container(border=True):
 
         # --- 05'i güçlendirme ayarları ---
         MARKET_TABLE_MIN_COVERAGE = 0.5  # maçın, referansın kullanılabilir pazarlarının en az yarısını paylaşması gerekir
-        ctl_method, ctl_min_odds = st.columns([2, 1])
-        match_method = ctl_method.selectbox(
-            "Eşleşme yöntemi",
-            [
-                "Oran toleransı ±0.03 (önerilen)",
-                "Oran toleransı ±0.02",
-                "Oran toleransı ±0.04",
-                "Rakam permütasyonu (tam kısım aynı)",
-            ],
-            key="market_table_match_method",
-        )
+        ctl_min_odds, ctl_rule = st.columns([1, 2])
         min_trivial_odds = ctl_min_odds.number_input(
             "Önemsiz pazar sınırı (oran bunun altındaysa sayılmaz)",
             min_value=1.0, max_value=3.0, value=1.10, step=0.05,
             key="market_table_min_odds",
         )
-        tolerance_value = float(match_method.split("±")[1][:4]) if "±" in match_method else None
+        rule_choice = ctl_rule.selectbox(
+            "Kural ayarı",
+            [
+                "Her rakam ±3 oynar, rakam deseni aynı kalır (önerilen)",
+                "Her rakam ±2 oynar (daha sıkı)",
+            ],
+            key="market_table_rule_choice",
+        )
+        rule_max_shift = 3 if "±3" in rule_choice else 2
+        rule_keep_pattern = rule_max_shift == 3
 
-        def _within_tolerance(left, right, tolerance):
+        from collections import Counter as _Counter
+        from itertools import permutations as _permutations
+
+        def _odds_parts(value):
+            """(tam kısım, 3 ondalık rakam) ya da geçersizse None."""
             try:
-                return round(abs(float(left) - float(right)), 3) <= tolerance
-            except (TypeError, ValueError):
+                number = Decimal(str(value).strip().replace(",", "."))
+                if not number.is_finite() or number <= 1:
+                    return None
+                whole, decimals = format(number.quantize(Decimal("0.001")), ".3f").split(".")
+                return int(whole), [int(d) for d in decimals]
+            except (InvalidOperation, TypeError, ValueError):
+                return None
+
+        def _new_rule_match(reference_price, candidate_price):
+            """Yeni permütasyon kuralı (kırmızı işaretlenir).
+
+            1) Tam kısım: referans + 1 olmalı (1.965 -> sadece 2.xxx).
+            2) Ondalık 3 rakam: sıradan bağımsız eşleştirilir (permütasyon); her rakam
+               referanstaki karşılığından en fazla rule_max_shift uzakta olabilir
+               (0-9 dairesel: 9'un +1'i 0'dır).
+            3) ±3 ayarında rakam deseni de aynı kalmalıdır: referansta 3 farklı rakam varsa
+               yeni oranda da 3 farklı rakam olmalı (965 -> 727 olmaz, 7 tekrar ediyor).
+            """
+            ref = _odds_parts(reference_price)
+            cand = _odds_parts(candidate_price)
+            if ref is None or cand is None:
                 return False
+            if cand[0] != ref[0] + 1:
+                return False
+            if rule_keep_pattern and sorted(_Counter(ref[1]).values()) != sorted(_Counter(cand[1]).values()):
+                return False
+            for arrangement in _permutations(cand[1]):
+                if all(min((a - b) % 10, (b - a) % 10) <= rule_max_shift for a, b in zip(ref[1], arrangement)):
+                    return True
+            return False
 
         reference_signatures = {
             identity: _digit_signature(price)
@@ -843,14 +873,7 @@ with st.container(border=True):
                         )
                     except (TypeError, ValueError, ZeroDivisionError):
                         pass
-                    if tolerance_value is not None:
-                        # Toleransta fark ±tolerans içindeyse eşleşir (birebir aynı oran dahil).
-                        is_match = _within_tolerance(candidate_price, reference_price, tolerance_value)
-                    else:
-                        # Rakam permütasyonu: tam kısım aynı; birebir aynı oranlar eşleşme sayılmaz.
-                        is_match = candidate_signature == target_signature and not _same_odds(
-                            candidate_price, reference_price
-                        )
+                    is_match = _new_rule_match(reference_price, candidate_price)
                     if is_match:
                         matched += 1
                         row_match_flags[reference_identity_labels[identity]] = True
@@ -888,23 +911,26 @@ with st.container(border=True):
                 f"Referans: {selected_fixture.get('home_team')} – {selected_fixture.get('away_team')} · "
                 f"{len(reference_identity_prices):,} referans pazarı · "
                 f"{max(0, len(comparison_rows) - 1):,} karşılaştırılabilir maç. "
-                "Sıralama: aşağıdaki \"Sıralama\" seçimine göre (varsayılan: en çok yeşil, eşitlikte yüksek yüzde). "
+                "Sıralama: aşağıdaki \"Sıralama\" seçimine göre (varsayılan: en çok kırmızı, eşitlikte yüksek yüzde). "
                 "Eşleşme yüzdesi = eşleşen pazar / karşılaştırılabilen pazar. "
                 "Tabloda en az bir pazarda eşleşen maçlar listelenir; her maçın referanstaki tüm pazarlara ait oranları gösterilir, "
-                "eşleşen oranlar yeşil işaretlenir."
+                "yeni kurala uyan oranlar kırmızı işaretlenir."
             )
-            st.caption("Renkler: SARI satır = referans maç · YEŞİL hücre = seçilen eşleşme yöntemine göre referansla eşleşen pazar.")
+            st.caption("Renkler: SARI satır = referans maç · KIRMIZI hücre = yeni kurala uyan pazar.")
             st.caption(
-                f"Güçlendirme: oranı {min_trivial_odds:.2f}'in altındaki (neredeyse kesin) pazarlar sayılmaz; "
-                f"referansın kullanılabilir pazarlarının en az %{int(MARKET_TABLE_MIN_COVERAGE * 100)}'ini paylaşmayan maçlar listelenmez. "
-                "Ort. yakınlık % = ortak pazarlarda oranların birbirine ortalama yakınlığı; eşit yüzdelerde sıralamayı belirler. "
-                "Tolerans yönteminde birebir aynı oran da eşleşir, permütasyonda eşleşmez."
+                "Yeni kural (kırmızı): referans oranın tam kısmı +1 olmalı (1.965 → yalnızca 2.xxx); ondalık 3 rakam "
+                f"sırasından bağımsız eşleştirilir (permütasyon) ve her rakam ±{rule_max_shift} oynayabilir (0–9 dairesel: 9'dan sonra 0). "
+                + ("Rakam deseni aynı kalmalı: referansta 3 farklı rakam varsa yeni oranda da 3 farklı rakam olmalı. " if rule_keep_pattern else "")
+                +
+                f"Oranı {min_trivial_odds:.2f}'in altındaki pazarlar sayılmaz; referansın kullanılabilir pazarlarının en az "
+                f"%{int(MARKET_TABLE_MIN_COVERAGE * 100)}'ini paylaşmayan maçlar listelenmez. "
+                "Ort. yakınlık % eşit yüzdelerde sıralamayı belirler."
             )
             ctl_sort, ctl_home, ctl_away = st.columns(3)
             sort_mode = ctl_sort.selectbox(
                 "Sıralama",
-                ["En çok yeşil (eşleşen pazar) → az", "Eşleşme % yüksek → düşük"],
-                key="market_table_sort_mode",
+                ["En çok kırmızı (eşleşen pazar) → az", "Eşleşme % yüksek → düşük"],
+                key="market_table_sort_mode_v2",
             )
             # Takım listeleri arşivdeki TÜM maçlardan (referans maçın takımları dahil) gelir;
             # referans maçın takımı listenin en başında yer alır.
@@ -943,9 +969,9 @@ with st.container(border=True):
             ]
             _after_filter = max(0, len(comparison_rows) - 1)
             if (home_team_pick != "Tümü" or away_team_pick != "Tümü") and _after_filter == 0:
-                st.info("Seçtiğin takım için eşleşmesi olan (yeşil hücreli) maç bulunamadı; yalnızca referans maç gösteriliyor.")
-            if sort_mode.startswith("En çok yeşil"):
-                # Önce yeşil (eşleşen pazar) sayısı, eşitlikte eşleşme yüzdesi.
+                st.info("Seçtiğin takım için eşleşmesi olan (kırmızı hücreli) maç bulunamadı; yalnızca referans maç gösteriliyor.")
+            if sort_mode.startswith("En çok kırmızı"):
+                # Önce kırmızı (eşleşen pazar) sayısı, eşitlikte eşleşme yüzdesi.
                 comparison_rows.sort(
                     key=lambda item: (
                         0 if item[0] else 1,
@@ -970,7 +996,7 @@ with st.container(border=True):
 
         if reference_identity_prices:
             # Listelenen maçların referanstaki TÜM pazarlara ait oranları gösterilir;
-            # eşleşen hücreler yeşil işaretlenir.
+            # yeni kurala uyan hücreler kırmızı işaretlenir.
             _reference_labels = set(reference_identity_labels.values())
             shown_odds_columns = [c for c in odds_columns if c in _reference_labels]
         else:
@@ -1047,7 +1073,7 @@ with st.container(border=True):
 
         import pandas as pd
         display_df = pd.DataFrame(visible_rows)
-        # Colour only section 05: yellow = reference row, green = matched market cells.
+        # Colour only section 05: yellow = reference row, red = cells matching the new rule.
         # Styler is capped by pandas (styler.render.max_elements), so raise the cap and
         # fall back to the plain table if styling still fails.
         import numpy as np
@@ -1064,7 +1090,7 @@ with st.container(border=True):
                 for column_name in flags:
                     idx = col_index.get(column_name)
                     if idx is not None:
-                        grid[pos, idx] = "background-color: #c6efce; color: #0b4f2e; font-weight: 600"
+                        grid[pos, idx] = "background-color: #ffc7ce; color: #9c0006; font-weight: 700"
             return pd.DataFrame(grid, index=frame.index, columns=frame.columns)
 
         try:
