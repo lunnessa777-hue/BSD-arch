@@ -119,6 +119,36 @@ def login_screen() -> None:
 # TEMPORARY: app password gate disabled for troubleshooting.
 # Re-enable the BSD_APP_PASSWORD login block after debugging.
 
+_LEAGUE_KEYS = (
+    "league", "league_name", "leagueName", "tournament", "tournament_name",
+    "competition", "competition_name", "unique_tournament", "category",
+)
+
+
+def _league_text(value):
+    if isinstance(value, dict):
+        for key in ("name", "title", "league_name", "short_name", "slug"):
+            text = _league_text(value.get(key))
+            if text:
+                return text
+        return ""
+    if value is None:
+        return ""
+    text = str(value).strip()
+    return "" if text.lower() in ("none", "nan", "null", "-", "—") else text
+
+
+def _league_label(item):
+    """Read the league name from several possible data shapes (str, dict, alternative keys)."""
+    if not isinstance(item, dict):
+        return ""
+    for key in _LEAGUE_KEYS:
+        text = _league_text(item.get(key))
+        if text:
+            return text
+    return ""
+
+
 with st.sidebar:
     st.markdown("## ⌁ BSD ANALYTICS")
     st.caption("FOOTBALL INTELLIGENCE")
@@ -219,7 +249,7 @@ if fixtures:
         )
     else:
         options = {
-            f"{item['home_team']} – {item['away_team']}  |  {item.get('date') or 'Tarih belirtilmemiş'}  |  {item.get('league') or 'Lig belirtilmemiş'}  |  ID: {item['id']}": item
+            f"{item['home_team']} – {item['away_team']}  |  {item.get('date') or 'Tarih belirtilmemiş'}  |  {_league_label(item) or 'Lig belirtilmemiş'}  |  ID: {item['id']}": item
             for item in fixtures
         }
         labels = list(options)
@@ -242,7 +272,7 @@ if current_markets is not None and selected_fixture:
     with st.container(border=True):
         st.markdown("#### 03 · Maçın mevcut pazarları")
         st.write(f"**{selected_fixture['home_team']} – {selected_fixture['away_team']}**")
-        st.caption(f"{selected_fixture.get('date') or ''} · {selected_fixture.get('league') or ''} · {'Geçmiş arşiv / açılış oranları' if selected_fixture.get('archive_type') == 'historical' else 'Yaklaşan maç arşivi / güncel oranlar'}")
+        st.caption(f"{selected_fixture.get('date') or ''} · {_league_label(selected_fixture)} · {'Geçmiş arşiv / açılış oranları' if selected_fixture.get('archive_type') == 'historical' else 'Yaklaşan maç arşivi / güncel oranlar'}")
         current_rows = []
         for item in current_markets.values():
             current_rows.append({
@@ -341,7 +371,7 @@ if "historical_results" in st.session_state:
                     "Eşleşen seçim": f"{item['matched_selections']}/{item['total_selections']}",
                     "Pazar kapsamı": f"{item['coverage_pct']:.1f}%",
                     "Tarih": item.get("date") or "—",
-                    "Lig": item.get("league") or "—",
+                    "Lig": _league_label(item) or "—",
                     "Ev sahibi": item.get("home_team") or "—",
                     "Deplasman": item.get("away_team") or "—",
                     "İY Skoru": (
@@ -480,7 +510,7 @@ with st.container(border=True):
             ft_result = _result_code(ft_home, ft_away)
             row = {
                 "Tarih": match.get("date") or "—",
-                "Lig": match.get("league") or "—",
+                "Lig": _league_label(match) or "—",
                 "Ev sahibi": match.get("home_team") or "—",
                 "Deplasman": match.get("away_team") or "—",
                 "İY Skoru": ht_score,
@@ -502,7 +532,7 @@ with st.container(border=True):
         if reference_fixture_id and not any(r.get("_event_id") == reference_fixture_id for r in base_rows):
             reference_row = {
                 "Tarih": selected_fixture.get("date") or "—",
-                "Lig": selected_fixture.get("league") or "—",
+                "Lig": _league_label(selected_fixture) or "—",
                 "Ev sahibi": selected_fixture.get("home_team") or "—",
                 "Deplasman": selected_fixture.get("away_team") or "—",
                 "İY Skoru": "—",
@@ -838,7 +868,18 @@ st.divider()
 st.markdown("#### Arşiv yönetimi")
 if st.button("ARŞİV İNDEKSİNİ YENİLE"):
     with st.spinner("Arşiv dosyaları yeniden taranıyor..."):
-        backend.historical_index.cache_clear()
+        if hasattr(backend, "clear_archive_caches"):
+            backend.clear_archive_caches()
+        else:
+            backend.historical_index.cache_clear()
         _, stats = backend.historical_index()
     st.success(f"İndeks yenilendi. {stats.get('indexed', 0):,} maç indekslendi.")
+with st.expander("Lig adı teşhisi"):
+    st.caption("Arşivdeki maçların kaçında lig adı bulunabildiğini ve lig kataloğunun nerede olduğunu gösterir.")
+    if st.button("LİG TEŞHİSİNİ ÇALIŞTIR", key="league_diagnostics_run"):
+        if hasattr(backend, "league_diagnostics"):
+            with st.spinner("Arşiv taranıyor..."):
+                st.json(backend.league_diagnostics())
+        else:
+            st.warning("Güncel app.py yüklenmemiş: league_diagnostics fonksiyonu bulunamadı.")
 st.caption("BSD Analytics · Private archive · Consensus odds")
