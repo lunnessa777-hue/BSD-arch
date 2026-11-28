@@ -146,6 +146,16 @@ class BSDClient:
         return results
 
 
+def archive_leagues(client: BSDClient, root: Path):
+    """Cache the league catalogue so archived fixtures can resolve league_id to a name."""
+    leagues = client.paginated("leagues/", {})
+    if not isinstance(leagues, list):
+        raise RuntimeError("Unexpected leagues response")
+    atomic_gzip_json(root / "leagues.json.gz", leagues)
+    print(json.dumps({"leagues_archived": len(leagues)}, ensure_ascii=False), flush=True)
+    return len(leagues)
+
+
 def archive_range(client: BSDClient, start: date, end: date, max_events: int, root: Path):
     day_dir = root / f"{start.isoformat()}_{end.isoformat()}"
     all_events = client.paginated("events/", {
@@ -282,6 +292,14 @@ def main():
     args_start, args_end = start.isoformat(), end.isoformat()
     client = BSDClient(token)
     root = Path(args.output_dir)
+    leagues_error = None
+    leagues_count = None
+    try:
+        leagues_count = archive_leagues(client, root)
+    except Exception as exc:
+        # Keep the last known league catalogue; fixture/odds collection can continue.
+        leagues_error = str(exc)
+        print(f"League catalogue refresh failed; retaining previous snapshot: {exc}", file=sys.stderr)
     chunks = []
     cursor = start
     while cursor <= end:
@@ -315,6 +333,9 @@ def main():
         "leaf_chunks": totals["leaf_chunks"],
         "failures": failures,
         "api_requests": client.request_count,
+        "leagues_snapshot_updated": leagues_error is None,
+        "leagues_count": leagues_count,
+        "leagues_error": leagues_error,
         "chunks": chunks,
     }
     summary_dir = root / f"{args_start}_{args_end}"
