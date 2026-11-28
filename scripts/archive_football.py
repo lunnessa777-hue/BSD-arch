@@ -456,10 +456,20 @@ def archive_upcoming(client: BSDClient, root: Path, horizon_days: int = 45, max_
     events = events[:max_events]
     out = root / "upcoming"
     atomic_gzip_json(out / "events.json.gz", events)
-    completed, failures = 0, []
+    completed, skipped, failures = 0, 0, []
+    refreshed_event_ids, skipped_event_ids = [], []
     for event in events:
         event_id = event.get("id") or event.get("event_id")
         if event_id is None:
+            continue
+        odds_path = out / "odds" / f"{event_id}.json.gz"
+        event_date = str(get_value(event, "event_date", "date", "kickoff_at") or "")[:10]
+        # Cache future fixtures' consensus odds. Refresh only missing files and
+        # fixtures scheduled for today; this avoids hundreds of repeat API calls
+        # on every five-hour archive run while keeping match-day prices current.
+        if odds_path.exists() and event_date != today.isoformat():
+            skipped += 1
+            skipped_event_ids.append(str(event_id))
             continue
         try:
             # The per-event summary exposes only a small fixed set. The odds
@@ -469,8 +479,9 @@ def archive_upcoming(client: BSDClient, root: Path, horizon_days: int = 45, max_
                 "bookmaker_slug": "consensus",
                 "is_live": "false",
             })
-            atomic_gzip_json(out / "odds" / f"{event_id}.json.gz", rows)
+            atomic_gzip_json(odds_path, rows)
             completed += 1
+            refreshed_event_ids.append(str(event_id))
         except Exception as exc:
             failures.append({"event_id": event_id, "error": str(exc)})
             print(f"Upcoming odds collection failed for {event_id}: {exc}", file=sys.stderr)
@@ -481,13 +492,19 @@ def archive_upcoming(client: BSDClient, root: Path, horizon_days: int = 45, max_
         "events_truncated_by_cap": events_total > len(events),
         "max_events_cap": max_events,
         "odds_archived": completed,
+        "odds_skipped_existing": skipped,
+        "odds_refreshed_event_ids": refreshed_event_ids,
+        "odds_skipped_existing_event_ids": skipped_event_ids,
         "failures": failures, "retrieved_at_utc": datetime.now(timezone.utc).isoformat(),
     }
     atomic_gzip_json(out / "manifest.json.gz", manifest)
-    print(json.dumps({"upcoming_events": len(events), "upcoming_odds": completed,
+    print(json.dumps({"upcoming_events": len(events), "upcoming_odds_refreshed": completed,
+                      "upcoming_odds_skipped": skipped,
                       "upcoming_failures": len(failures)}, ensure_ascii=False), flush=True)
     if failures:
         raise RuntimeError(f"{len(failures)} upcoming odds requests failed")
+    return {"events": len(events), "odds_refreshed": completed,
+            "odds_skipped": skipped, "failures": len(failures)}
 
 if __name__ == "__main__":
     main()
