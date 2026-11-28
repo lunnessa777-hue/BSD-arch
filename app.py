@@ -187,6 +187,39 @@ def read_gzip_json(path: Path):
     except (OSError, EOFError, json.JSONDecodeError): return None
 
 @lru_cache(maxsize=1)
+def archived_league_lookup() -> dict[str, str]:
+    """Resolve BSD league IDs using the archived /leagues/ catalogue."""
+    payload = read_gzip_json(DATA_ROOT / "leagues.json.gz")
+    if isinstance(payload, dict):
+        payload = payload.get("results") or payload.get("data") or payload.get("leagues") or []
+    lookup = {}
+    if isinstance(payload, list):
+        for league in payload:
+            if not isinstance(league, dict):
+                continue
+            league_id = get_value(league, "id", "league_id")
+            name = get_value(league, "name", "league_name", "short_name")
+            if league_id is not None and name:
+                lookup[str(league_id)] = str(name)
+    return lookup
+
+
+def event_league_name(event: dict) -> str | None:
+    """Read inline league metadata first, then resolve league_id from the catalogue."""
+    for key in ("league_name", "competition_name", "tournament_name", "league", "competition", "tournament"):
+        value = event.get(key) if isinstance(event, dict) else None
+        if isinstance(value, dict):
+            value = get_value(value, "name", "league_name", "short_name", "title")
+        if value not in (None, "") and not str(value).strip().isdigit():
+            return str(value).strip()
+    league_id = get_value(event, "league_id", "competition_id", "tournament_id")
+    if league_id is None:
+        raw_league = get_value(event, "league", "competition", "tournament")
+        if raw_league is not None and str(raw_league).strip().isdigit():
+            league_id = raw_league
+    return archived_league_lookup().get(str(league_id)) if league_id is not None else None
+
+@lru_cache(maxsize=1)
 def historical_index() -> tuple[dict, dict]:
     index, stats, seen_ids = {}, {"event_files": 0, "events_seen": 0, "odds_files": 0, "indexed": 0, "missing_opening": 0}, set()
     if not DATA_ROOT.exists(): return index, stats
@@ -217,7 +250,7 @@ def historical_index() -> tuple[dict, dict]:
             if all(k in prices for k in ("HOME", "DRAW", "AWAY")):
                 combo = (prices["HOME"], prices["DRAW"], prices["AWAY"])
                 home, away = event_sides(event)
-                index.setdefault(combo, []).append({"event_id": event_id, "date": get_value(event, "event_date", "date", "kickoff_at"), "league": get_value(event, "league_name", "league"), "home_team": home, "away_team": away, "home_score": get_value(event, "home_score"), "away_score": get_value(event, "away_score"), "status": get_value(event, "status"), "odds": {"home": float(combo[0]), "draw": float(combo[1]), "away": float(combo[2])}})
+                index.setdefault(combo, []).append({"event_id": event_id, "date": get_value(event, "event_date", "date", "kickoff_at"), "league": event_league_name(event), "home_team": home, "away_team": away, "home_score": get_value(event, "home_score"), "away_score": get_value(event, "away_score"), "status": get_value(event, "status"), "odds": {"home": float(combo[0]), "draw": float(combo[1]), "away": float(combo[2])}})
                 stats["indexed"] += 1
     for matches in index.values(): matches.sort(key=lambda x: str(x.get("date") or ""), reverse=True)
     return index, stats
@@ -441,7 +474,7 @@ def find_archived_fixtures(home_name: str, away_name: str) -> list[dict]:
             seen.add(str(event_id))
             found.append({"id": event_id, "home_team": home, "away_team": away,
                 "date": get_value(event, "event_date", "date", "kickoff_at"),
-                "league": get_value(event, "league_name", "league"),
+                "league": event_league_name(event),
                 "status": get_value(event, "status"),
                 "archive_type": "upcoming" if is_upcoming else "historical"})
     return sorted(found, key=lambda item: str(item.get("date") or ""), reverse=True)
@@ -574,7 +607,7 @@ def historical_market_index() -> tuple[list[dict], dict]:
             candidate = {
                 "event_id": event_id,
                 "date": get_value(event, "event_date", "date", "kickoff_at"),
-                "league": get_value(event, "league_name", "league"),
+                "league": event_league_name(event),
                 "home_team": event_sides(event)[0],
                 "away_team": event_sides(event)[1],
                 "home_score": ft_home,
