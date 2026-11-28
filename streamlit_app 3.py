@@ -890,8 +890,8 @@ with st.container(border=True):
                 f"{max(0, len(comparison_rows) - 1):,} karşılaştırılabilir maç. "
                 "Sıralama: aşağıdaki \"Sıralama\" seçimine göre (varsayılan: en çok yeşil, eşitlikte yüksek yüzde). "
                 "Eşleşme yüzdesi = eşleşen pazar / karşılaştırılabilen pazar. "
-                "Tabloda yalnızca en az bir pazarda eşleşen maçlar ve eşleşen pazar sütunları yer alır; "
-                "eşleşmeyen hücreler boş bırakılır."
+                "Tabloda en az bir pazarda eşleşen maçlar listelenir; her maçın referanstaki tüm pazarlara ait oranları gösterilir, "
+                "eşleşen oranlar yeşil işaretlenir."
             )
             st.caption("Renkler: SARI satır = referans maç · YEŞİL hücre = seçilen eşleşme yöntemine göre referansla eşleşen pazar.")
             st.caption(
@@ -969,11 +969,10 @@ with st.container(border=True):
             )
 
         if reference_identity_prices:
-            _matched_labels = set()
-            for _is_ref, _m, _c, _row, _flags in comparison_rows:
-                if not _is_ref:
-                    _matched_labels.update(_flags)
-            shown_odds_columns = [c for c in odds_columns if c in _matched_labels]
+            # Listelenen maçların referanstaki TÜM pazarlara ait oranları gösterilir;
+            # eşleşen hücreler yeşil işaretlenir.
+            _reference_labels = set(reference_identity_labels.values())
+            shown_odds_columns = [c for c in odds_columns if c in _reference_labels]
         else:
             shown_odds_columns = list(odds_columns)
 
@@ -1037,10 +1036,7 @@ with st.container(border=True):
                             "İY Skoru", "MS Skoru", "HT/FT"]
             }
             for column in shown_odds_columns:
-                if reference_identity_prices and not is_reference and column not in row_match_flags:
-                    ordered[column] = None  # eşleşmeyen hücre boş kalır
-                else:
-                    ordered[column] = row.get(column)
+                ordered[column] = row.get(column)
             if reference_identity_prices:
                 ordered["Eşleşen pazar"] = row.get("Eşleşen pazar")
                 ordered["Karşılaştırılan pazar"] = row.get("Karşılaştırılan pazar")
@@ -1077,9 +1073,18 @@ with st.container(border=True):
             except Exception:
                 pass
             styled_df = display_df.style.apply(_match_styles, axis=None)
-            _pct_formats = {c: "{:.1%}" for c in ("Eşleşme %", "Ort. yakınlık %") if c in display_df.columns}
-            if _pct_formats:
-                styled_df = styled_df.format(_pct_formats, na_rep="")
+            # Tek çağrıda tüm sütunlar: boş değer ("None"/"nan") yerine boşluk, oranlar 3 ondalıkla.
+            _cell_formats = {}
+            for _col in display_df.columns:
+                if _col in ("Eşleşme %", "Ort. yakınlık %"):
+                    _cell_formats[_col] = "{:.1%}"
+                elif _col in ("Sıra", "Eşleşen pazar", "Karşılaştırılan pazar"):
+                    _cell_formats[_col] = "{:.0f}"
+                elif display_df[_col].dtype.kind == "f":
+                    _cell_formats[_col] = "{:.3f}"
+                else:
+                    _cell_formats[_col] = "{}"
+            styled_df = styled_df.format(_cell_formats, na_rep="")
             st.dataframe(styled_df, use_container_width=True, hide_index=True, height=560)
         except Exception:
             st.dataframe(display_df, use_container_width=True, hide_index=True, height=560)
