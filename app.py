@@ -186,38 +186,154 @@ def read_gzip_json(path: Path):
         with gzip.open(path, "rt", encoding="utf-8") as handle: return json.load(handle)
     except (OSError, EOFError, json.JSONDecodeError): return None
 
-@lru_cache(maxsize=1)
-def archived_league_lookup() -> dict[str, str]:
-    """Resolve BSD league IDs using the archived /leagues/ catalogue."""
-    payload = read_gzip_json(DATA_ROOT / "leagues.json.gz")
+# --- League name resolution -------------------------------------------------
+# Events may carry the league as a plain name, as a nested object, or only as an
+# ID that has to be resolved through the archived /leagues/ catalogue. The
+# catalogue file can live in several places, so all of them are searched.
+
+LEAGUE_NAME_KEYS = ("league_name", "competition_name", "tournament_name", "league", "competition", "tournament", "unique_tournament")
+LEAGUE_ID_KEYS = ("league_id", "competition_id", "tournament_id", "leagueId")
+
+
+def _clean_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text.lower() in {"none", "null", "nan", "-", "—"}:
+        return None
+    return text
+
+
+def _leagues_catalogue_paths() -> list[Path]:
+    candidates: list[Path] = []
+    for base in (DATA_ROOT, DATA_ROOT / "upcoming", DATA_ROOT.parent):
+        candidates.append(base / "leagues.json.gz")
+    if DATA_ROOT.exists():
+        candidates.extend(sorted(DATA_ROOT.glob("*/leagues.json.gz")))
+        candidates.extend(sorted(DATA_ROOT.rglob("leagues.json.gz")))
+    unique, seen = [], set()
+    for path in candidates:
+        key = str(path)
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
+
+
+def _fill_league_lookup(payload: Any, lookup: dict[str, str]) -> None:
     if isinstance(payload, dict):
-        payload = payload.get("results") or payload.get("data") or payload.get("leagues") or []
-    lookup = {}
+        inner = payload.get("results") or payload.get("data") or payload.get("leagues")
+        if isinstance(inner, (list, dict)):
+            payload = inner
     if isinstance(payload, list):
         for league in payload:
             if not isinstance(league, dict):
                 continue
             league_id = get_value(league, "id", "league_id")
-            name = get_value(league, "name", "league_name", "short_name")
+            name = _clean_text(get_value(league, "name", "league_name", "short_name"))
             if league_id is not None and name:
-                lookup[str(league_id)] = str(name)
+                lookup[str(league_id)] = name
+    elif isinstance(payload, dict):
+        # Mapping style catalogue: {"12": "Süper Lig", "13": {"name": "..."}}
+        for key, value in payload.items():
+            if not str(key).isdigit():
+                continue
+            if isinstance(value, dict):
+                value = get_value(value, "name", "league_name", "short_name")
+            name = _clean_text(value)
+            if name:
+                lookup[str(key)] = name
+
+
+@lru_cache(maxsize=1)
+def archived_league_lookup() -> dict[str, str]:
+    """Resolve BSD league IDs using the archived /leagues/ catalogue."""
+    lookup: dict[str, str] = {}
+    for path in _leagues_catalogue_paths():
+        if not path.exists():
+            continue
+        _fill_league_lookup(read_gzip_json(path), lookup)
     return lookup
 
 
 def event_league_name(event: dict) -> str | None:
-    """Read inline league metadata first, then resolve league_id from the catalogue."""
-    for key in ("league_name", "competition_name", "tournament_name", "league", "competition", "tournament"):
-        value = event.get(key) if isinstance(event, dict) else None
+    """Read inline league metadata first, then resolve league IDs from the catalogue."""
+    if not isinstance(event, dict):
+        return None
+    ids: list[str] = []
+    for key in LEAGUE_NAME_KEYS:
+        value = event.get(key)
         if isinstance(value, dict):
-            value = get_value(value, "name", "league_name", "short_name", "title")
-        if value not in (None, "") and not str(value).strip().isdigit():
-            return str(value).strip()
-    league_id = get_value(event, "league_id", "competition_id", "tournament_id")
-    if league_id is None:
-        raw_league = get_value(event, "league", "competition", "tournament")
-        if raw_league is not None and str(raw_league).strip().isdigit():
-            league_id = raw_league
-    return archived_league_lookup().get(str(league_id)) if league_id is not None else None
+            for name_key in ("name", "league_name", "short_name", "title"):
+                text = _clean_text(value.get(name_key))
+                if text and not text.isdigit():
+                    return text
+            nested = value.get("unique_tournament") or value.get("league") or value.get("competition")
+            if isinstance(nested, dict):
+                text = _clean_text(get_value(nested, "name", "league_name", "short_name", "title"))
+                if text and not text.isdigit():
+                    return text
+            for id_key in ("id", "league_id"):
+                text = _clean_text(value.get(id_key))
+                if text:
+                    ids.append(text)
+            continue
+        text = _clean_text(value)
+        if text:
+            if text.isdigit():
+                ids.append(text)
+            else:
+                return text
+    for key in LEAGUE_ID_KEYS:
+        text = _clean_text(event.get(key))
+        if text:
+            ids.append(text)
+    lookup = archived_league_lookup()
+    for league_id in ids:
+        name = lookup.get(league_id)
+        if name:
+            return name
+    return None
+
+
+def league_diagnostics(sample_limit: int = 5000) -> dict:
+    """Report how many archived events resolve to a league name, and why not."""
+    lookup = archived_league_lookup()
+    report: dict[str, Any] = {
+        "data_root": str(DATA_ROOT),
+        "data_root_exists": DATA_ROOT.exists(),
+        "catalogue_files_found": [str(p) for p in _leagues_catalogue_paths() if p.exists()],
+        "catalogue_size": len(lookup),
+        "events_checked": 0,
+        "with_league_name": 0,
+        "without_league_name": 0,
+        "first_event_keys": [],
+        "unresolved_examples": [],
+    }
+    if not DATA_ROOT.exists():
+        return report
+    for event_file in sorted(DATA_ROOT.rglob("events.json.gz")):
+        events = read_gzip_json(event_file)
+        if not isinstance(events, list):
+            continue
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            if report["events_checked"] >= sample_limit:
+                return report
+            if not report["first_event_keys"]:
+                report["first_event_keys"] = sorted(event.keys())
+            report["events_checked"] += 1
+            if event_league_name(event):
+                report["with_league_name"] += 1
+            else:
+                report["without_league_name"] += 1
+                if len(report["unresolved_examples"]) < 5:
+                    report["unresolved_examples"].append({
+                        key: value for key, value in event.items()
+                        if any(token in key.lower() for token in ("league", "compet", "tourn", "season", "country"))
+                    })
+    return report
 
 @lru_cache(maxsize=1)
 def historical_index() -> tuple[dict, dict]:
@@ -278,7 +394,7 @@ def historical_matches():
 
 @app.post("/api/rebuild-index")
 def rebuild_index():
-    historical_index.cache_clear()
+    clear_archive_caches()
     _, stats = historical_index()
     return jsonify({"status": "rebuilt", "index_stats": stats})
 
@@ -709,3 +825,12 @@ def rank_historical_market_matches(
             })
     ranked.sort(key=lambda x: (x["similarity_pct"], x["matched_selections"], str(x.get("date") or "")), reverse=True)
     return ranked, stats
+
+
+def clear_archive_caches() -> None:
+    """Clear every cached archive index (league catalogue, team names, market index)."""
+    for cached in (archived_league_lookup, historical_index, historical_market_index, archived_team_names):
+        try:
+            cached.cache_clear()
+        except AttributeError:
+            pass
