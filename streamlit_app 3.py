@@ -293,21 +293,29 @@ PREDICTION_TOLERANCE = 0.02      # ±0.02 absolute odds difference (exact odds a
 PREDICTION_MIN_COVERAGE = 0.5    # a candidate must share at least half of the reference markets
 PREDICTION_TOLERANCE_MIN_ODDS = 1.10
 
-def _perm_signature(price):
-    """Permutation key: whole part stays fixed, the last 3 decimal digits are sorted.
-
-    1.375 -> ("1", "357"); 1.357, 1.537, 1.573, 1.735 and 1.753 give the same key.
-    """
+def _odds_decimal(price):
+    """Parse decimal odds consistently at the archive's 3-decimal precision."""
     from decimal import Decimal, InvalidOperation
 
     try:
         number = Decimal(str(price).strip().replace(",", "."))
         if not number.is_finite() or number <= 1:
             return None
-        whole, decimals = format(number.quantize(Decimal("0.001")), ".3f").split(".")
-        return whole, "".join(sorted(decimals))
+        return number.quantize(Decimal("0.001"))
     except (InvalidOperation, TypeError, ValueError):
         return None
+
+
+def _perm_signature(price):
+    """Permutation key: keep the integer part and permute the 3 decimal digits.
+
+    1.375 -> ("1", "357"); 1.357, 1.537, 1.573, 1.735 and 1.753 match.
+    """
+    number = _odds_decimal(price)
+    if number is None:
+        return None
+    whole, decimals = format(number, ".3f").split(".")
+    return whole, "".join(sorted(decimals))
 
 
 def _predict_scores(current_markets, exclude_event_id=None):
@@ -322,12 +330,13 @@ def _predict_scores(current_markets, exclude_event_id=None):
     from math import ceil
 
     history, _stats = backend.historical_market_index()
+    from decimal import Decimal
+
     reference = {}
     for identity, item in (current_markets or {}).items():
-        try:
-            reference[identity] = float(item["price"])
-        except (TypeError, ValueError, KeyError):
-            continue
+        price = _odds_decimal(item.get("price"))
+        if price is not None:
+            reference[identity] = price
     total = len(reference)
     if not total:
         return []
@@ -345,14 +354,13 @@ def _predict_scores(current_markets, exclude_event_id=None):
             previous = old.get(identity)
             if previous is None:
                 continue
-            try:
-                price = float(previous["price"])
-            except (TypeError, ValueError, KeyError):
+            price = _odds_decimal(previous.get("price"))
+            if price is None:
                 continue
             common += 1
-            difference = round(abs(ref_price - price), 3)
-            is_exact = difference == 0
-            is_within = difference <= PREDICTION_TOLERANCE
+            difference = abs(ref_price - price)
+            is_exact = difference == Decimal("0.000")
+            is_within = difference <= Decimal(str(PREDICTION_TOLERANCE))
             ref_signature = reference_signatures.get(identity)
             is_permuted = ref_signature is not None and ref_signature == _perm_signature(price)
             if is_exact:
@@ -405,7 +413,19 @@ if current_markets is not None and selected_fixture:
             st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
         st.markdown("##### Tahmin skor")
         if current_markets:
-            _predict_key = (str(selected_fixture.get("id")), len(current_markets), "tolerans+permutasyon-v2")
+            # Cache key must include actual odds and market identities, not only
+            # fixture ID/count; odds can refresh while the number of markets stays fixed.
+            _market_fingerprint = tuple(sorted(
+                (str(identity), str(_odds_decimal(item.get("price"))))
+                for identity, item in current_markets.items()
+            ))
+            _predict_key = (
+                str(selected_fixture.get("id")),
+                _market_fingerprint,
+                PREDICTION_TOLERANCE,
+                PREDICTION_MIN_COVERAGE,
+                "decimal-tolerans+permutasyon-v3",
+            )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 st.session_state["prediction_cache"] = _predict_scores(
                     current_markets, exclude_event_id=selected_fixture.get("id")
