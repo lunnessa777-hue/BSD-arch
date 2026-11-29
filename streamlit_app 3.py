@@ -681,6 +681,12 @@ with st.container(border=True):
             else:
                 selected_price_type = next(iter(available_types))
             reference_profile = _build_profile(reference_prices, selected_price_type)
+            reference_market_columns = {}
+            for identity, item in reference_prices.items():
+                identity = str(identity)
+                is_closing = identity.endswith("::closing")
+                if ("closing" if is_closing else "opening") == selected_price_type:
+                    reference_market_columns[identity] = _market_column_label(identity, item)
             if not reference_profile:
                 st.warning("Referans maçta normalize edilebilecek en az iki sonuçlu market bulunamadı.")
             else:
@@ -734,6 +740,14 @@ with st.container(border=True):
                         "Olasılık farkı %": 1.0 - similarity,
                         "_event_id": str(match.get("event_id", "")),
                         "_markets": match.get("markets", {}),
+                        "_market_odds": {
+                            label: (
+                                match.get("markets", {}).get(identity, {}).get("price")
+                                if match.get("markets", {}).get(identity) is not None
+                                else None
+                            )
+                            for identity, label in reference_market_columns.items()
+                        },
                     })
 
                 comparison_rows.sort(
@@ -780,7 +794,7 @@ with st.container(border=True):
 
                 display_rows = []
                 for rank, row in enumerate(comparison_rows[:500], start=1):
-                    display_rows.append({
+                    display_row = {
                         "Sıra": rank,
                         "Tarih": row["Tarih"],
                         "Lig": row["Lig"],
@@ -793,7 +807,9 @@ with st.container(border=True):
                         "Market kapsamı %": row["Market kapsamı %"],
                         "Profil benzerliği %": row["Profil benzerliği %"],
                         "Olasılık farkı %": row["Olasılık farkı %"],
-                    })
+                    }
+                    display_row.update(row["_market_odds"])
+                    display_rows.append(display_row)
                 if display_rows:
                     import pandas as pd
                     frame = pd.DataFrame(display_rows)
