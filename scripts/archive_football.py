@@ -365,47 +365,48 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
             "children": [left, right],
         }
 
-    # The list endpoint is a fixture index. Scores (especially half-time)
-    # are documented on the per-event detail endpoint. A detail request is only spent on
-    # matches that could already be over and whose archived snapshot is not final yet.
-    events = []
+    # Checkpoint the fixture index immediately. If the runner is interrupted,
+    # the next run can reuse this file and only repeat unfinished detail work.
+    events = list(all_events)
+    events_path = day_dir / "events.json.gz"
+    atomic_gzip_json(events_path, events)
     detail_failures = []
-    for summary in all_events:
+    for index, summary in enumerate(all_events):
         event_id = summary.get("id") or summary.get("event_id")
         if event_id is None:
-            events.append(summary)
             detail_failures.append({"event": summary, "error": "Event has no id"})
-            continue
-        previous = archived.get(str(event_id))
-        if previous is not None and is_final_snapshot(previous, now):
-            events.append({**summary, **previous})
-            client.stats["detail_reused_final"] += 1
-            continue
-        if not is_due(summary, now, min_match_minutes):
-            events.append(summary if previous is None else {**previous, **summary})
-            client.stats["detail_skipped_not_due"] += 1
-            continue
-        try:
-            detail = client.get(f"events/{event_id}/")
-            client.stats["detail_fetched"] += 1
-            if isinstance(detail, dict) and isinstance(detail.get("event"), dict):
-                detail = detail["event"]
-            if isinstance(detail, dict):
-                events.append({**summary, **detail})
+        else:
+            previous = archived.get(str(event_id))
+            if previous is not None and is_final_snapshot(previous, now):
+                events[index] = {**summary, **previous}
+                client.stats["detail_reused_final"] += 1
+            elif not is_due(summary, now, min_match_minutes):
+                events[index] = summary if previous is None else {**previous, **summary}
+                client.stats["detail_skipped_not_due"] += 1
             else:
-                events.append(summary)
-                detail_failures.append({"event_id": event_id, "error": "Unexpected event detail response"})
-        except Exception as exc:
-            events.append(summary)
-            detail_failures.append({"event_id": event_id, "error": str(exc)})
-            print(f"Event detail collection failed for {event_id}: {exc}", file=sys.stderr)
+                try:
+                    detail = client.get(f"events/{event_id}/")
+                    client.stats["detail_fetched"] += 1
+                    if isinstance(detail, dict) and isinstance(detail.get("event"), dict):
+                        detail = detail["event"]
+                    if isinstance(detail, dict):
+                        events[index] = {**summary, **detail}
+                    else:
+                        detail_failures.append({"event_id": event_id, "error": "Unexpected event detail response"})
+                except Exception as exc:
+                    detail_failures.append({"event_id": event_id, "error": str(exc)})
+                    print(f"Event detail collection failed for {event_id}: {exc}", file=sys.stderr)
 
-    atomic_gzip_json(day_dir / "events.json.gz", events)
+        # Persist every processed fixture, not just the completed date chunk.
+        atomic_gzip_json(events_path, events)
+        save_state(root, state)
+
     completed, skipped, deferred, failures = [], [], [], []
     for event in events:
         event_id = event.get("id")
         if event_id is None:
             failures.append({"event": event, "error": "Event has no id"})
+            save_state(root, state)
             continue
         event_key = str(event_id)
         odds_path = day_dir / "odds" / f"{event_id}.json.gz"
@@ -414,6 +415,7 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
         if not looks_finished(event, now):
             client.stats["odds_skipped_unfinished"] += 1
             deferred.append(event_key)
+            save_state(root, state)
             continue
 
         # 2) Already archived and either marked final or too old to matter.
@@ -423,6 +425,7 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
         if exists and (event_key in state["odds_final"] or not recent):
             skipped.append(event_key)
             client.stats["odds_skipped_final"] += 1
+            save_state(root, state)
             continue
 
         # 3) Reuse odds from an earlier unsplit archive with the same date range.
@@ -433,6 +436,7 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
             shutil.copy2(legacy_path, odds_path)
             odds_ids.add(event_key)
             skipped.append(event_key)
+            save_state(root, state)
             continue
 
         # 4) Finished match without final odds: fetch once.
@@ -448,6 +452,9 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
         except Exception as exc:
             failures.append({"event_id": event_id, "error": str(exc)})
             print(f"Odds collection failed for event {event_id}: {exc}", file=sys.stderr)
+
+        # Persist final-odds state after every event so cancellation is resumable.
+        save_state(root, state)
 
     manifest = {
         "api": "BSD Football API v2",
