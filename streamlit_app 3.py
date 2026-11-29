@@ -735,7 +735,7 @@ with st.container(border=True):
                     target_score = (
                         final_home in (1, 2) and final_away in (4, 5, 6)
                     ) if final_home is not None and final_away is not None else False
-                    ranking_score = similarity + (0.025 if target_score else 0.0)
+                    ranking_score = min(1.0, similarity + (0.025 if target_score else 0.0))
                     comparison_rows.append({
                         "Tarih": match.get("date") or "—",
                         "Lig": match.get("league") or "—",
@@ -835,6 +835,7 @@ with st.container(border=True):
                         frame.style.format({
                             "Market kapsamı %": "{:.1%}",
                             "Profil benzerliği %": "{:.1%}",
+                            "Sıralama puanı %": "{:.1%}",
                             "Olasılık farkı %": "{:.1%}",
                         }),
                         use_container_width=True, hide_index=True, height=560,
