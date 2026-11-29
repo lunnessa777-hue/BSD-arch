@@ -486,15 +486,53 @@ if current_markets is not None and selected_fixture:
                     use_container_width=True,
                     hide_index=True,
                 )
-                st.markdown("##### En yakın geçmiş maçların skor dağılımı")
+                st.markdown("##### Maçtan önceki günlerdeki benzer maçların skor dağılımı")
+                from datetime import date as _date_type, datetime as _datetime_type, timedelta as _timedelta
+
+                def _calendar_date(value):
+                    if value in (None, ""):
+                        return None
+                    if isinstance(value, _datetime_type):
+                        return value.date()
+                    if isinstance(value, _date_type):
+                        return value
+                    _date_text = str(value).strip()
+                    try:
+                        return _datetime_type.fromisoformat(_date_text.replace("Z", "+00:00")).date()
+                    except (TypeError, ValueError):
+                        try:
+                            return _date_type.fromisoformat(_date_text[:10])
+                        except (TypeError, ValueError):
+                            return None
+
+                _target_date = _calendar_date(selected_fixture.get("date"))
+                _lookback_days = st.selectbox(
+                    "Maçtan önceki kaç gün incelensin?",
+                    [1, 2, 3],
+                    index=1,
+                    format_func=lambda days: f"Son {days} gün",
+                    key="prediction_score_lookback_days",
+                )
                 _sample_options = [10, 20, 50, 100, 200]
                 _sample_k = st.selectbox(
-                    "Skor dağılımı için en yakın maç sayısı",
+                    "Bu dönem içindeki en yakın maç sayısı",
                     _sample_options,
                     index=1,
                     key="prediction_score_nearest_k",
                 )
-                _nearest_sample = _all_matches[:_sample_k]
+                if _target_date is not None:
+                    _window_start = _target_date - _timedelta(days=_lookback_days)
+                    _window_matches = [
+                        candidate for candidate in _all_matches
+                        if (_candidate_date := _calendar_date(candidate["entry"].get("date"))) is not None
+                        and _window_start <= _candidate_date < _target_date
+                    ]
+                    _nearest_sample = _window_matches[:_sample_k]
+                else:
+                    _window_start = None
+                    _window_matches = []
+                    _nearest_sample = []
+
                 if _nearest_sample:
                     from collections import defaultdict
 
@@ -524,8 +562,10 @@ if current_markets is not None and selected_fixture:
                         reverse=True,
                     )
                     st.caption(
-                        f"Benzerlik sırasındaki ilk {len(_nearest_sample)} sonuçlanmış maç incelendi. "
-                        "Örneklem payı, bu geçmiş maç grubundaki tekrar oranıdır; gelecek maç için kalibre edilmiş olasılık değildir."
+                        f"{_window_start.isoformat()} – {(_target_date - _timedelta(days=1)).isoformat()} tarihleri arasında "
+                        f"oynanan {len(_window_matches)} benzer maç bulundu; benzerlik sırasındaki ilk "
+                        f"{len(_nearest_sample)} sonuçlanmış maç incelendi. "
+                        "Örneklem payı yalnızca seçilen geçmiş dönem içindeki tekrar oranıdır; gelecek maç için kalibre edilmiş olasılık değildir."
                     )
                     st.dataframe(
                         [
@@ -543,7 +583,13 @@ if current_markets is not None and selected_fixture:
                         hide_index=True,
                     )
                 else:
-                    st.info("Skor dağılımı oluşturmak için yeterli tarihsel aday bulunamadı.")
+                    if _target_date is None:
+                        st.warning("Seçilen maçın tarihi okunamadığı için maç öncesi dönem hesaplanamadı.")
+                    else:
+                        st.info(
+                            f"{_window_start.isoformat()} – {(_target_date - _timedelta(days=1)).isoformat()} "
+                            "aralığında ortak pazar ve skor koşullarını sağlayan geçmiş maç bulunamadı."
+                        )
 
                 st.caption(
                     "Sıralama, ortak pazarlardaki eşleşme oranını pazar kapsama oranıyla düzelterek yapılır. "
