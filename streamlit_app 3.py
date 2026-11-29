@@ -289,7 +289,7 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.02      # ±0.02 absolute odds difference (exact odds are included)
+PREDICTION_TOLERANCE = 0.01      # ±0.01 absolute odds difference (exact odds are included)
 PREDICTION_MIN_COVERAGE = 0.5    # a candidate must share at least half of the reference markets
 PREDICTION_TOLERANCE_MIN_ODDS = 1.10
 
@@ -374,8 +374,15 @@ def _predict_scores(current_markets, exclude_event_id=None):
                 matched += 1
         if common < min_common:
             continue
+        coverage = common / total * 100.0
+        raw_pct = matched / common * 100.0
+        # Coverage-adjusted match rate prevents a candidate sharing only a
+        # small subset of markets from outranking a broader, equally strong match.
+        adjusted_pct = matched / total * 100.0
         candidates.append({
-            "pct": matched / common * 100.0,
+            "pct": raw_pct,
+            "coverage": coverage,
+            "adjusted_pct": adjusted_pct,
             "matched": matched,
             "exact": exact,
             "within": within,
@@ -384,7 +391,10 @@ def _predict_scores(current_markets, exclude_event_id=None):
             "entry": entry,
         })
     candidates.sort(
-        key=lambda c: (c["pct"], c["matched"], c["exact"], str(c["entry"].get("date") or "")),
+        key=lambda c: (
+            c["adjusted_pct"], c["pct"], c["exact"], c["common"],
+            str(c["entry"].get("date") or "")
+        ),
         reverse=True,
     )
     # Keep the full ranked candidate set: the UI shows the top two matches
@@ -427,7 +437,7 @@ if current_markets is not None and selected_fixture:
                 _market_fingerprint,
                 PREDICTION_TOLERANCE,
                 PREDICTION_MIN_COVERAGE,
-                "decimal-tolerans+permutasyon-v4-nearest-k",
+                "decimal-tolerans-001+coverage-rank-v5",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 st.session_state["prediction_cache"] = _predict_scores(
@@ -459,6 +469,8 @@ if current_markets is not None and selected_fixture:
                             "Sıra": _idx,
                             "Tahmin skor": f"{_goal_text(_c['entry'].get('home_score'))}–{_goal_text(_c['entry'].get('away_score'))}",
                             "Eşleşme %": f"{_c['pct']:.1f}%",
+                            "Pazar kapsama %": f"{_c['coverage']:.1f}%",
+                            "Düzeltilmiş eşleşme %": f"{_c['adjusted_pct']:.1f}%",
                             "Tam oran": _c["exact"],
                             f"±{PREDICTION_TOLERANCE:.2f} içinde": _c["within"],
                             "Permütasyon": _c["permuted"],
@@ -503,6 +515,8 @@ if current_markets is not None and selected_fixture:
                             "Tekrar": _count,
                             "Örneklem payı %": _count / len(_nearest_sample) * 100.0,
                             "Ortalama eşleşme %": sum(x["pct"] for x in _group) / _count,
+                            "Ortalama kapsama %": sum(x["coverage"] for x in _group) / _count,
+                            "Ortalama düzeltilmiş %": sum(x["adjusted_pct"] for x in _group) / _count,
                             "En yüksek eşleşme %": max(x["pct"] for x in _group),
                         })
                     _score_distribution.sort(
@@ -519,6 +533,8 @@ if current_markets is not None and selected_fixture:
                                 **row,
                                 "Örneklem payı %": f"{row['Örneklem payı %']:.1f}%",
                                 "Ortalama eşleşme %": f"{row['Ortalama eşleşme %']:.1f}%",
+                                "Ortalama kapsama %": f"{row['Ortalama kapsama %']:.1f}%",
+                                "Ortalama düzeltilmiş %": f"{row['Ortalama düzeltilmiş %']:.1f}%",
                                 "En yüksek eşleşme %": f"{row['En yüksek eşleşme %']:.1f}%",
                             }
                             for row in _score_distribution
@@ -530,6 +546,7 @@ if current_markets is not None and selected_fixture:
                     st.info("Skor dağılımı oluşturmak için yeterli tarihsel aday bulunamadı.")
 
                 st.caption(
+                    "Sıralama, ortak pazarlardaki eşleşme oranını pazar kapsama oranıyla düzelterek yapılır. "
                     f"Arşivdeki tüm maçlar, bu maçın {len(current_markets)} pazar oranıyla tam oran ve ±{PREDICTION_TOLERANCE:.2f} toleransla "
                     "ya da permütasyon kuralıyla karşılaştırıldı. Permütasyon: tam kısım aynı kalır, son 3 ondalık rakamın yeri değişir "
                     "(örn. 1.375 ~ 1.357 / 1.537 / 1.573 / 1.735 / 1.753). Bir pazar bu kurallardan en az birine uyarsa eşleşir "
