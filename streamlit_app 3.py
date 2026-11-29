@@ -597,6 +597,7 @@ with st.container(border=True):
         st.info("Açılış oranı bulunan geçmiş maç henüz indekslenmemiş.")
     else:
         import json
+        import math
         from collections import defaultdict
         from decimal import Decimal, InvalidOperation
 
@@ -632,6 +633,24 @@ with st.container(border=True):
                     str(identity): {**item, "price_type": "opening"}
                     for identity, item in current_markets.items()
                 }
+
+        def _js_similarity(prob_a, prob_b):
+            """Return 1 - sqrt(Jensen-Shannon divergence), bounded to [0, 1]."""
+            outcomes = set(prob_a) | set(prob_b)
+            midpoint = {
+                outcome: (prob_a.get(outcome, 0.0) + prob_b.get(outcome, 0.0)) / 2.0
+                for outcome in outcomes
+            }
+            divergence = 0.0
+            for outcome in outcomes:
+                pa = prob_a.get(outcome, 0.0)
+                pb = prob_b.get(outcome, 0.0)
+                pm = midpoint[outcome]
+                if pa > 0:
+                    divergence += 0.5 * pa * math.log2(pa / pm)
+                if pb > 0:
+                    divergence += 0.5 * pb * math.log2(pb / pm)
+            return 1.0 - math.sqrt(max(0.0, min(1.0, divergence)))
 
         def _build_profile(markets, price_type):
             grouped = defaultdict(dict)
@@ -713,16 +732,28 @@ with st.container(border=True):
                     if len(common) < min_common:
                         continue
 
-                    similarities = []
+                    # Eski ölçüyü karşılaştırma amacıyla koru.
+                    tv_similarities = []
+                    # V2: Jensen-Shannon benzerliği; aynı market ailesindeki
+                    # farklı çizgiler önce kendi içinde ortalanır, sonra her
+                    # market ailesi eşit ağırlık alır.
+                    family_similarities = defaultdict(list)
                     for key in common:
                         ref = reference_profile[key]
                         candidate = candidate_profile[key]
-                        # Total variation distance, market içindeki olasılık
-                        # dağılımlarının farkını ölçer; 0 aynı, 1 tamamen farklı.
-                        distance = 0.5 * sum(abs(ref[o] - candidate[o]) for o in ref)
-                        similarities.append(1.0 - distance)
+                        tv_distance = 0.5 * sum(abs(ref[o] - candidate[o]) for o in ref)
+                        tv_similarities.append(1.0 - tv_distance)
+                        family_key = (key[0], key[1])  # market + period
+                        family_similarities[family_key].append(
+                            _js_similarity(ref, candidate)
+                        )
 
-                    similarity = sum(similarities) / len(similarities)
+                    family_scores = [
+                        sum(values) / len(values)
+                        for values in family_similarities.values()
+                    ]
+                    similarity = sum(family_scores) / len(family_scores)
+                    tv_similarity = sum(tv_similarities) / len(tv_similarities)
                     coverage = len(common) / len(reference_profile)
                     ht_home = match.get("half_time_home_score")
                     ht_away = match.get("half_time_away_score")
@@ -736,7 +767,9 @@ with st.container(border=True):
                         "Ortak market": len(common),
                         "Referans market": len(reference_profile),
                         "Market kapsamı %": coverage,
+                        "Karşılaştırılan market ailesi": len(family_similarities),
                         "Profil benzerliği %": similarity,
+                        "TV benzerliği % (eski)": tv_similarity,
                         "Olasılık farkı %": 1.0 - similarity,
                         "_event_id": str(match.get("event_id", "")),
                         "_markets": match.get("markets", {}),
@@ -762,13 +795,11 @@ with st.container(border=True):
                     f"{len(comparison_rows):,} tamamlanmış tarihsel maç."
                 )
                 st.caption(
-                    "Hesaplama: aynı market, dönem, çizgi ve sonuç seçenekleri eşleştirilir. "
-                    "Her markette 1/oran değerleri normalize edilerek bookmaker marjı azaltılır. "
-                    "Benzerlik = 1 − toplam değişim uzaklığı (Total Variation Distance). "
-                    "Açılış ve kapanış oranları ayrı karşılaştırılır. "
-                    "Bu puan tahmin veya kazanma olasılığı değildir; tarihsel oran profili benzerliğidir. "
-                    "Sıralama yalnızca ham profil benzerliğine göre yapılır; geçmiş maçların "
-                    "İY/MS skorları sıralamayı etkilemez."
+                    "Aynı market, dönem, çizgi ve sonuç seçenekleri eşleştirilir; açılış ve kapanış ayrı incelenir. "
+                    "V2 benzerliği Jensen-Shannon uzaklığından hesaplanır. Aynı market + dönem ailesindeki "
+                    "çizgiler önce ortalanır; market aileleri eşit ağırlık alır. Eski Total Variation "
+                    "benzerliği de karşılaştırma için gösterilir. Sıralama yalnızca V2 oran benzerliğine "
+                    "göredir; geçmiş maçların skorları sıralamayı etkilemez. Bu puan tahmin olasılığı değildir."
                 )
 
                 filter_a, filter_b, filter_c = st.columns(3)
@@ -795,6 +826,41 @@ with st.container(border=True):
                 if chosen_away != "Tümü":
                     comparison_rows = [r for r in comparison_rows if r["Deplasman"] == chosen_away]
 
+                if comparison_rows:
+                    st.markdown("##### En yakın geçmiş maçların skor dağılımı")
+                    score_sample_size = st.selectbox(
+                        "Skor dağılımı için en yakın maç sayısı",
+                        [10, 20, 50, 100],
+                        index=1,
+                        key="market_profile_score_sample_size_v2",
+                    )
+                    nearest_rows = comparison_rows[:score_sample_size]
+                    score_counts = defaultdict(int)
+                    for item in nearest_rows:
+                        score_counts[item["MS Skoru"]] += 1
+                    score_rows = [
+                        {
+                            "Maç sonu skoru": score,
+                            "Adet": count,
+                            "Örneklem içindeki pay %": count / len(nearest_rows),
+                        }
+                        for score, count in sorted(
+                            score_counts.items(),
+                            key=lambda pair: (-pair[1], pair[0]),
+                        )
+                    ]
+                    st.caption(
+                        f"En yakın {len(nearest_rows)} tarihsel maçın skor dağılımı. "
+                        "Bu tablo sıralamayı değiştirmez ve gelecek maç için tahmin olasılığı değildir."
+                    )
+                    st.dataframe(
+                        __import__("pandas").DataFrame(score_rows).style.format(
+                            {"Örneklem içindeki pay %": "{:.1%}"}
+                        ),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
                 display_rows = []
                 for rank, row in enumerate(comparison_rows[:500], start=1):
                     display_row = {
@@ -808,7 +874,9 @@ with st.container(border=True):
                         "Ortak market": row["Ortak market"],
                         "Referans market": row["Referans market"],
                         "Market kapsamı %": row["Market kapsamı %"],
-                        "Profil benzerliği %": row["Profil benzerliği %"],
+                        "Market ailesi": row["Karşılaştırılan market ailesi"],
+                        "Profil benzerliği % (V2)": row["Profil benzerliği %"],
+                        "TV benzerliği % (eski)": row["TV benzerliği % (eski)"],
                         "Olasılık farkı %": row["Olasılık farkı %"],
                     }
                     display_row.update(row["_market_odds"])
@@ -819,7 +887,8 @@ with st.container(border=True):
                     st.dataframe(
                         frame.style.format({
                             "Market kapsamı %": "{:.1%}",
-                            "Profil benzerliği %": "{:.1%}",
+                            "Profil benzerliği % (V2)": "{:.1%}",
+                            "TV benzerliği % (eski)": "{:.1%}",
                             "Olasılık farkı %": "{:.1%}",
                         }),
                         use_container_width=True, hide_index=True, height=560,
