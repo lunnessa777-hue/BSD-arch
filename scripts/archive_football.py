@@ -52,6 +52,11 @@ def parse_args():
                    help="Refresh the league catalogue at most this often (default: 7 days)")
     p.add_argument("--upcoming-every-hours", type=float, default=6.0,
                    help="Refresh the upcoming-fixture snapshot at most this often (default: 6 hours)")
+    p.add_argument("--upcoming-today-refresh-hours", type=float, default=12.0,
+                   help="Re-fetch odds of today's upcoming fixtures at most this often (default: 12 hours)")
+    p.add_argument("--daily-budget", type=int, default=600,
+                   help="Once this many API requests were used today, optional work (league catalogue, "
+                        "upcoming snapshot) is skipped; match results are always collected (default: 600)")
     return p.parse_args()
 
 
@@ -173,7 +178,20 @@ def load_state(root: Path) -> dict:
         state = {}
     state.setdefault("odds_final", {})
     state.setdefault("upcoming_odds_refreshed", {})
+    state.setdefault("requests_by_day", {})
     return state
+
+
+def prune_state(state: dict, now: datetime):
+    """Keep the state file small: drop old entries."""
+    state["odds_final"] = {
+        k: v for k, v in state["odds_final"].items() if (hours_since(v, now) or 0) < 90 * 24
+    }
+    state["upcoming_odds_refreshed"] = {
+        k: v for k, v in state["upcoming_odds_refreshed"].items() if (hours_since(v, now) or 0) < 7 * 24
+    }
+    days = sorted(state["requests_by_day"])[-40:]
+    state["requests_by_day"] = {d: state["requests_by_day"][d] for d in days}
 
 
 def save_state(root: Path, state: dict):
@@ -365,50 +383,47 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
             "children": [left, right],
         }
 
-    # Persist only fixtures whose detail/reuse decision has been processed.
-    # This prevents an interrupted run from treating unprocessed summaries as final.
+    # The list endpoint is a fixture index. Scores (especially half-time)
+    # are documented on the per-event detail endpoint. A detail request is only spent on
+    # matches that could already be over and whose archived snapshot is not final yet.
     events = []
-    events_path = day_dir / "events.json.gz"
     detail_failures = []
     for summary in all_events:
         event_id = summary.get("id") or summary.get("event_id")
         if event_id is None:
             events.append(summary)
             detail_failures.append({"event": summary, "error": "Event has no id"})
-        else:
-            previous = archived.get(str(event_id))
-            if previous is not None and is_final_snapshot(previous, now):
-                events.append({**summary, **previous})
-                client.stats["detail_reused_final"] += 1
-            elif not is_due(summary, now, min_match_minutes):
-                events.append(summary if previous is None else {**previous, **summary})
-                client.stats["detail_skipped_not_due"] += 1
+            continue
+        previous = archived.get(str(event_id))
+        if previous is not None and is_final_snapshot(previous, now):
+            events.append({**summary, **previous})
+            client.stats["detail_reused_final"] += 1
+            continue
+        if not is_due(summary, now, min_match_minutes):
+            events.append(summary if previous is None else {**previous, **summary})
+            client.stats["detail_skipped_not_due"] += 1
+            continue
+        try:
+            detail = client.get(f"events/{event_id}/")
+            client.stats["detail_fetched"] += 1
+            if isinstance(detail, dict) and isinstance(detail.get("event"), dict):
+                detail = detail["event"]
+            if isinstance(detail, dict):
+                events.append({**summary, **detail})
             else:
-                try:
-                    detail = client.get(f"events/{event_id}/")
-                    client.stats["detail_fetched"] += 1
-                    if isinstance(detail, dict) and isinstance(detail.get("event"), dict):
-                        detail = detail["event"]
-                    if isinstance(detail, dict):
-                        events.append({**summary, **detail})
-                    else:
-                        events.append(summary)
-                        detail_failures.append({"event_id": event_id, "error": "Unexpected event detail response"})
-                except Exception as exc:
-                    events.append(summary)
-                    detail_failures.append({"event_id": event_id, "error": str(exc)})
-                    print(f"Event detail collection failed for {event_id}: {exc}", file=sys.stderr)
+                events.append(summary)
+                detail_failures.append({"event_id": event_id, "error": "Unexpected event detail response"})
+        except Exception as exc:
+            events.append(summary)
+            detail_failures.append({"event_id": event_id, "error": str(exc)})
+            print(f"Event detail collection failed for {event_id}: {exc}", file=sys.stderr)
 
-        # Checkpoint the completed fixture so a later run can resume safely.
-        atomic_gzip_json(events_path, events)
-        save_state(root, state)
-
+    atomic_gzip_json(day_dir / "events.json.gz", events)
     completed, skipped, deferred, failures = [], [], [], []
     for event in events:
         event_id = event.get("id")
         if event_id is None:
             failures.append({"event": event, "error": "Event has no id"})
-            save_state(root, state)
             continue
         event_key = str(event_id)
         odds_path = day_dir / "odds" / f"{event_id}.json.gz"
@@ -417,7 +432,6 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
         if not looks_finished(event, now):
             client.stats["odds_skipped_unfinished"] += 1
             deferred.append(event_key)
-            save_state(root, state)
             continue
 
         # 2) Already archived and either marked final or too old to matter.
@@ -427,7 +441,6 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
         if exists and (event_key in state["odds_final"] or not recent):
             skipped.append(event_key)
             client.stats["odds_skipped_final"] += 1
-            save_state(root, state)
             continue
 
         # 3) Reuse odds from an earlier unsplit archive with the same date range.
@@ -438,7 +451,6 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
             shutil.copy2(legacy_path, odds_path)
             odds_ids.add(event_key)
             skipped.append(event_key)
-            save_state(root, state)
             continue
 
         # 4) Finished match without final odds: fetch once.
@@ -454,9 +466,6 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
         except Exception as exc:
             failures.append({"event_id": event_id, "error": str(exc)})
             print(f"Odds collection failed for event {event_id}: {exc}", file=sys.stderr)
-
-        # Persist final-odds state after every event so cancellation is resumable.
-        save_state(root, state)
 
     manifest = {
         "api": "BSD Football API v2",
@@ -517,20 +526,30 @@ def main():
     state = load_state(root)
     archived = load_archived_events(root)
     odds_ids = load_odds_ids(root)
+    today_key = now.date().isoformat()
+    used_before = int(state["requests_by_day"].get(today_key, 0))
 
     try:
-        _run(client, args, start, end, root, now, state, archived, odds_ids)
+        _run(client, args, start, end, root, now, state, archived, odds_ids, used_before)
     finally:
-        # Persist what was learned even if a later step failed.
+        # Persist what was learned (and today's request count) even if a later step failed.
+        state["requests_by_day"][today_key] = used_before + client.request_count
+        prune_state(state, now)
         save_state(root, state)
 
 
-def _run(client, args, start, end, root, now, state, archived, odds_ids):
+def _run(client, args, start, end, root, now, state, archived, odds_ids, used_today=0):
     leagues_error = None
     leagues_count = None
     leagues_age = hours_since(state.get("leagues_refreshed_at"), now)
     leagues_file = root / "leagues.json.gz"
-    if leagues_file.exists() and leagues_age is not None and leagues_age < args.leagues_every_days * 24:
+    optional_ok = used_today < args.daily_budget
+    if not optional_ok:
+        print(json.dumps({"optional_requests_skipped": "daily budget reached", "used_today": used_today,
+                          "daily_budget": args.daily_budget}), flush=True)
+    if not optional_ok:
+        pass
+    elif leagues_file.exists() and leagues_age is not None and leagues_age < args.leagues_every_days * 24:
         print(json.dumps({"leagues_skipped": True, "age_hours": round(leagues_age, 1)}), flush=True)
     else:
         try:
@@ -581,16 +600,23 @@ def _run(client, args, start, end, root, now, state, archived, odds_ids):
     }
     summary_dir = root / f"{args_start}_{args_end}"
     upcoming_error = None
-    try:
-        archive_upcoming(client, root, state=state, now=now, every_hours=args.upcoming_every_hours)
-    except Exception as exc:
-        upcoming_error = exc
-        print(f"Upcoming snapshot collection failed: {exc}", file=sys.stderr)
+    upcoming_ran = used_today + client.request_count < args.daily_budget
+    if upcoming_ran:
+        try:
+            archive_upcoming(client, root, state=state, now=now, every_hours=args.upcoming_every_hours,
+                             today_refresh_hours=args.upcoming_today_refresh_hours)
+        except Exception as exc:
+            upcoming_error = exc
+            print(f"Upcoming snapshot collection failed: {exc}", file=sys.stderr)
+    else:
+        print(json.dumps({"upcoming_skipped_daily_budget": True,
+                          "used_today": used_today + client.request_count}), flush=True)
 
     # Record the complete run count, including the upcoming-fixture refresh.
     summary["api_requests"] = client.request_count
     summary["request_savings"] = dict(client.stats)
-    summary["upcoming_snapshot_updated"] = upcoming_error is None
+    summary["upcoming_snapshot_updated"] = upcoming_ran and upcoming_error is None
+    summary["api_requests_used_today"] = used_today + client.request_count
     if upcoming_error:
         summary["upcoming_error"] = str(upcoming_error)
     atomic_gzip_json(summary_dir / "run_manifest.json.gz", summary)
@@ -601,7 +627,8 @@ def _run(client, args, start, end, root, now, state, archived, odds_ids):
         "api_requests": client.request_count,
         "request_savings": client.stats,
         "chunks": totals["leaf_chunks"],
-        "upcoming_snapshot_updated": upcoming_error is None,
+        "upcoming_snapshot_updated": upcoming_ran and upcoming_error is None,
+        "api_requests_used_today": used_today + client.request_count,
         "summary": str(summary_dir / "run_manifest.json.gz"),
     }, ensure_ascii=False))
 
@@ -697,7 +724,8 @@ def deduplicate_archive(root: Path):
 
 
 def archive_upcoming(client: BSDClient, root: Path, horizon_days: int = 45, max_events: int = 500,
-                     state: dict | None = None, now: datetime | None = None, every_hours: float = 6.0):
+                     state: dict | None = None, now: datetime | None = None, every_hours: float = 6.0,
+                     today_refresh_hours: float = 12.0):
     """Persist upcoming fixtures and their current consensus odds for app-side lookup."""
     state = state if state is not None else load_state(root)
     now = now or datetime.now(timezone.utc)
@@ -739,7 +767,7 @@ def archive_upcoming(client: BSDClient, root: Path, horizon_days: int = 45, max_
                 skipped_event_ids.append(event_key)
                 continue
             last = hours_since(state["upcoming_odds_refreshed"].get(event_key), now)
-            if last is not None and last < every_hours:
+            if last is not None and last < today_refresh_hours:
                 skipped += 1
                 skipped_event_ids.append(event_key)
                 continue
