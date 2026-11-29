@@ -291,7 +291,7 @@ if fixtures:
 
 PREDICTION_TOLERANCE = 0.02      # ±0.02 absolute odds difference (exact odds are included)
 PREDICTION_MIN_COVERAGE = 0.5    # a candidate must share at least half of the reference markets
-
+PREDICTION_TOLERANCE_MIN_ODDS = 1.10
 
 def _perm_signature(price):
     """Permutation key: whole part stays fixed, the last 3 decimal digits are sorted.
