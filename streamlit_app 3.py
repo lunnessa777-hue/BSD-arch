@@ -726,6 +726,16 @@ with st.container(border=True):
                     coverage = len(common) / len(reference_profile)
                     ht_home = match.get("half_time_home_score")
                     ht_away = match.get("half_time_away_score")
+                    try:
+                        final_home = int(match.get("home_score"))
+                        final_away = int(match.get("away_score"))
+                    except (TypeError, ValueError):
+                        final_home = final_away = None
+                    # Small, capped preference for the requested score family.
+                    target_score = (
+                        final_home in (1, 2) and final_away in (4, 5, 6)
+                    ) if final_home is not None and final_away is not None else False
+                    ranking_score = similarity + (0.025 if target_score else 0.0)
                     comparison_rows.append({
                         "Tarih": match.get("date") or "—",
                         "Lig": match.get("league") or "—",
@@ -737,6 +747,8 @@ with st.container(border=True):
                         "Referans market": len(reference_profile),
                         "Market kapsamı %": coverage,
                         "Profil benzerliği %": similarity,
+                        "Hedef skor": target_score,
+                        "Sıralama puanı %": ranking_score,
                         "Olasılık farkı %": 1.0 - similarity,
                         "_event_id": str(match.get("event_id", "")),
                         "_markets": match.get("markets", {}),
@@ -751,8 +763,9 @@ with st.container(border=True):
                     })
 
                 comparison_rows.sort(
-                    key=lambda row: (row["Profil benzerliği %"], row["Market kapsamı %"],
-                                     row["Ortak market"], str(row["Tarih"])),
+                    key=lambda row: (row["Sıralama puanı %"], row["Profil benzerliği %"],
+                                     row["Market kapsamı %"], row["Ortak market"],
+                                     str(row["Tarih"])),
                     reverse=True,
                 )
                 st.caption(
@@ -765,7 +778,10 @@ with st.container(border=True):
                     "Her markette 1/oran değerleri normalize edilerek bookmaker marjı azaltılır. "
                     "Benzerlik = 1 − toplam değişim uzaklığı (Total Variation Distance). "
                     "Açılış ve kapanış oranları ayrı karşılaştırılır. "
-                    "Bu puan tahmin veya kazanma olasılığı değildir; tarihsel oran profili benzerliğidir."
+                    "Bu puan tahmin veya kazanma olasılığı değildir; tarihsel oran profili benzerliğidir. "
+                    "İstenen skorlar (1-4, 1-5, 1-6, 2-4, 2-5, 2-6) için "
+                    "sıralama puanına en fazla 2,5 yüzde puanlık sınırlı öncelik eklenir; "
+                    "ham profil benzerliği ayrıca gösterilir."
                 )
 
                 filter_a, filter_b, filter_c = st.columns(3)
@@ -806,6 +822,8 @@ with st.container(border=True):
                         "Referans market": row["Referans market"],
                         "Market kapsamı %": row["Market kapsamı %"],
                         "Profil benzerliği %": row["Profil benzerliği %"],
+                        "Hedef skor": "Evet" if row["Hedef skor"] else "Hayır",
+                        "Sıralama puanı %": row["Sıralama puanı %"],
                         "Olasılık farkı %": row["Olasılık farkı %"],
                     }
                     display_row.update(row["_market_odds"])
