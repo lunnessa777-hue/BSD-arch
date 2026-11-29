@@ -365,23 +365,23 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
             "children": [left, right],
         }
 
-    # Checkpoint the fixture index immediately. If the runner is interrupted,
-    # the next run can reuse this file and only repeat unfinished detail work.
-    events = list(all_events)
+    # Persist only fixtures whose detail/reuse decision has been processed.
+    # This prevents an interrupted run from treating unprocessed summaries as final.
+    events = []
     events_path = day_dir / "events.json.gz"
-    atomic_gzip_json(events_path, events)
     detail_failures = []
-    for index, summary in enumerate(all_events):
+    for summary in all_events:
         event_id = summary.get("id") or summary.get("event_id")
         if event_id is None:
+            events.append(summary)
             detail_failures.append({"event": summary, "error": "Event has no id"})
         else:
             previous = archived.get(str(event_id))
             if previous is not None and is_final_snapshot(previous, now):
-                events[index] = {**summary, **previous}
+                events.append({**summary, **previous})
                 client.stats["detail_reused_final"] += 1
             elif not is_due(summary, now, min_match_minutes):
-                events[index] = summary if previous is None else {**previous, **summary}
+                events.append(summary if previous is None else {**previous, **summary})
                 client.stats["detail_skipped_not_due"] += 1
             else:
                 try:
@@ -390,14 +390,16 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
                     if isinstance(detail, dict) and isinstance(detail.get("event"), dict):
                         detail = detail["event"]
                     if isinstance(detail, dict):
-                        events[index] = {**summary, **detail}
+                        events.append({**summary, **detail})
                     else:
+                        events.append(summary)
                         detail_failures.append({"event_id": event_id, "error": "Unexpected event detail response"})
                 except Exception as exc:
+                    events.append(summary)
                     detail_failures.append({"event_id": event_id, "error": str(exc)})
                     print(f"Event detail collection failed for {event_id}: {exc}", file=sys.stderr)
 
-        # Persist every processed fixture, not just the completed date chunk.
+        # Checkpoint the completed fixture so a later run can resume safely.
         atomic_gzip_json(events_path, events)
         save_state(root, state)
 
