@@ -289,7 +289,7 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.01      # ±0.01 absolute odds difference (exact odds are included)
+PREDICTION_TOLERANCE = 0.005     # ±0.005 absolute odds difference (exact odds are included)
 PREDICTION_MIN_COVERAGE = 0.5    # a candidate must share at least half of the reference markets
 PREDICTION_TOLERANCE_MIN_ODDS = 1.10
 
@@ -437,7 +437,7 @@ if current_markets is not None and selected_fixture:
                 _market_fingerprint,
                 PREDICTION_TOLERANCE,
                 PREDICTION_MIN_COVERAGE,
-                "decimal-tolerans-001+coverage-rank-v5",
+                "decimal-tolerans-0005+coverage-rank-v6",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 st.session_state["prediction_cache"] = _predict_scores(
@@ -472,7 +472,7 @@ if current_markets is not None and selected_fixture:
                             "Pazar kapsama %": f"{_c['coverage']:.1f}%",
                             "Düzeltilmiş eşleşme %": f"{_c['adjusted_pct']:.1f}%",
                             "Tam oran": _c["exact"],
-                            f"±{PREDICTION_TOLERANCE:.2f} içinde": _c["within"],
+                            f"±{PREDICTION_TOLERANCE:.3f} içinde": _c["within"],
                             "Permütasyon": _c["permuted"],
                             "Eşleşen pazar": _c["matched"],
                             "Ortak pazar": _c["common"],
@@ -593,7 +593,7 @@ if current_markets is not None and selected_fixture:
 
                 st.caption(
                     "Sıralama, ortak pazarlardaki eşleşme oranını pazar kapsama oranıyla düzelterek yapılır. "
-                    f"Arşivdeki tüm maçlar, bu maçın {len(current_markets)} pazar oranıyla tam oran ve ±{PREDICTION_TOLERANCE:.2f} toleransla "
+                    f"Arşivdeki tüm maçlar, bu maçın {len(current_markets)} pazar oranıyla tam oran ve ±{PREDICTION_TOLERANCE:.3f} toleransla "
                     "ya da permütasyon kuralıyla karşılaştırıldı. Permütasyon: tam kısım aynı kalır, son 3 ondalık rakamın yeri değişir "
                     "(örn. 1.375 ~ 1.357 / 1.537 / 1.573 / 1.735 / 1.753). Bir pazar bu kurallardan en az birine uyarsa eşleşir "
                     "(Eşleşen pazar); \"Permütasyon\" sütunu yalnızca bu kuralla eşleşenleri sayar, birebir aynılar hariç. "
