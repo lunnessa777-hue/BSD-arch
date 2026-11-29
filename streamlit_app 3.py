@@ -319,13 +319,14 @@ def _perm_signature(price):
 
 
 def _predict_scores(current_markets, exclude_event_id=None):
-    """Scan every archived match and return the 2 with the highest match %.
+    """Return all eligible archived matches ranked by odds-market match %.
 
     A market matches when (a) the odds are exactly equal or differ by at most
     PREDICTION_TOLERANCE, OR (b) the permutation rule holds: same whole part and
     the last 3 decimal digits are a permutation of the reference's digits.
     Match % = matching markets / markets present in both matches. Only matches
-    with a known full-time score can be candidates.
+    with a known full-time score can be candidates. The UI uses the top two for
+    the headline rows and a configurable nearest-K sample for score frequencies.
     """
     from math import ceil
 
