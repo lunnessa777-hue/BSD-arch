@@ -386,7 +386,9 @@ def _predict_scores(current_markets, exclude_event_id=None):
         key=lambda c: (c["pct"], c["matched"], c["exact"], str(c["entry"].get("date") or "")),
         reverse=True,
     )
-    return candidates[:2]
+    # Keep the full ranked candidate set: the UI shows the top two matches
+    # separately and computes score frequencies over a configurable nearest-K sample.
+    return candidates
 
 
 current_markets = st.session_state.get("current_markets")
@@ -424,14 +426,15 @@ if current_markets is not None and selected_fixture:
                 _market_fingerprint,
                 PREDICTION_TOLERANCE,
                 PREDICTION_MIN_COVERAGE,
-                "decimal-tolerans+permutasyon-v3",
+                "decimal-tolerans+permutasyon-v4-nearest-k",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 st.session_state["prediction_cache"] = _predict_scores(
                     current_markets, exclude_event_id=selected_fixture.get("id")
                 )
                 st.session_state["prediction_cache_key"] = _predict_key
-            _top_matches = st.session_state.get("prediction_cache") or []
+            _all_matches = st.session_state.get("prediction_cache") or []
+            _top_matches = _all_matches[:2]
 
             def _goal_text(value):
                 try:
@@ -470,6 +473,61 @@ if current_markets is not None and selected_fixture:
                     use_container_width=True,
                     hide_index=True,
                 )
+                st.markdown("##### En yakın geçmiş maçların skor dağılımı")
+                _sample_options = [10, 20, 50, 100, 200]
+                _sample_k = st.selectbox(
+                    "Skor dağılımı için en yakın maç sayısı",
+                    _sample_options,
+                    index=1,
+                    key="prediction_score_nearest_k",
+                )
+                _nearest_sample = _all_matches[:_sample_k]
+                if _nearest_sample:
+                    from collections import defaultdict
+
+                    _score_groups = defaultdict(list)
+                    for _candidate in _nearest_sample:
+                        _historical_entry = _candidate["entry"]
+                        _score_key = (
+                            _goal_text(_historical_entry.get("home_score")),
+                            _goal_text(_historical_entry.get("away_score")),
+                        )
+                        _score_groups[_score_key].append(_candidate)
+
+                    _score_distribution = []
+                    for (_home_goals, _away_goals), _group in _score_groups.items():
+                        _count = len(_group)
+                        _score_distribution.append({
+                            "Skor": f"{_home_goals}–{_away_goals}",
+                            "Tekrar": _count,
+                            "Örneklem payı %": _count / len(_nearest_sample) * 100.0,
+                            "Ortalama eşleşme %": sum(x["pct"] for x in _group) / _count,
+                            "En yüksek eşleşme %": max(x["pct"] for x in _group),
+                        })
+                    _score_distribution.sort(
+                        key=lambda row: (row["Tekrar"], row["Ortalama eşleşme %"]),
+                        reverse=True,
+                    )
+                    st.caption(
+                        f"Benzerlik sırasındaki ilk {len(_nearest_sample)} sonuçlanmış maç incelendi. "
+                        "Örneklem payı, bu geçmiş maç grubundaki tekrar oranıdır; gelecek maç için kalibre edilmiş olasılık değildir."
+                    )
+                    st.dataframe(
+                        [
+                            {
+                                **row,
+                                "Örneklem payı %": f"{row['Örneklem payı %']:.1f}%",
+                                "Ortalama eşleşme %": f"{row['Ortalama eşleşme %']:.1f}%",
+                                "En yüksek eşleşme %": f"{row['En yüksek eşleşme %']:.1f}%",
+                            }
+                            for row in _score_distribution
+                        ],
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Skor dağılımı oluşturmak için yeterli tarihsel aday bulunamadı.")
+
                 st.caption(
                     f"Arşivdeki tüm maçlar, bu maçın {len(current_markets)} pazar oranıyla tam oran ve ±{PREDICTION_TOLERANCE:.2f} toleransla "
                     "ya da permütasyon kuralıyla karşılaştırıldı. Permütasyon: tam kısım aynı kalır, son 3 ondalık rakamın yeri değişir "
