@@ -813,59 +813,51 @@ with st.container(border=True):
 
         # --- 05'i güçlendirme ayarları ---
         MARKET_TABLE_MIN_COVERAGE = 0.5  # maçın, referansın kullanılabilir pazarlarının en az yarısını paylaşması gerekir
-        ctl_min_odds, ctl_rule = st.columns([1, 2])
-        min_trivial_odds = ctl_min_odds.number_input(
+        min_trivial_odds = st.number_input(
             "Önemsiz pazar sınırı (oran bunun altındaysa sayılmaz)",
             min_value=1.0, max_value=3.0, value=1.10, step=0.05,
             key="market_table_min_odds",
         )
-        rule_choice = ctl_rule.selectbox(
-            "Kural ayarı",
-            [
-                "Her rakam ±3 oynar, rakam deseni aynı kalır (önerilen)",
-                "Her rakam ±2 oynar (daha sıkı)",
-            ],
-            key="market_table_rule_choice",
-        )
-        rule_max_shift = 3 if "±3" in rule_choice else 2
-        rule_keep_pattern = rule_max_shift == 3
-
-        from collections import Counter as _Counter
-        from itertools import permutations as _permutations
 
         def _odds_parts(value):
-            """(tam kısım, 3 ondalık rakam) ya da geçersizse None."""
+            """Oranı (tam kısım, üç ondalık rakam) biçiminde ayrıştırır."""
             try:
                 number = Decimal(str(value).strip().replace(",", "."))
                 if not number.is_finite() or number <= 1:
                     return None
                 whole, decimals = format(number.quantize(Decimal("0.001")), ".3f").split(".")
-                return int(whole), [int(d) for d in decimals]
+                return int(whole), decimals
             except (InvalidOperation, TypeError, ValueError):
                 return None
 
-        def _new_rule_match(reference_price, candidate_price):
-            """Yeni permütasyon kuralı (kırmızı işaretlenir).
+        _DOUBLE_ENDINGS = {"22", "33", "44", "55", "66", "77", "88", "99"}
+        _TEN_ENDINGS = {"10", "20", "30", "40", "50", "60", "70", "80", "90", "00"}
 
-            1) Tam kısım: referans + 1 olmalı (1.965 -> sadece 2.xxx).
-            2) Ondalık 3 rakam: sıradan bağımsız eşleştirilir (permütasyon); her rakam
-               referanstaki karşılığından en fazla rule_max_shift uzakta olabilir
-               (0-9 dairesel: 9'un +1'i 0'dır).
-            3) ±3 ayarında rakam deseni de aynı kalmalıdır: referansta 3 farklı rakam varsa
-               yeni oranda da 3 farklı rakam olmalı (965 -> 727 olmaz, 7 tekrar ediyor).
+        def _new_rule_match(reference_price, candidate_price):
+            """Kesin permütasyon veya özel son-iki-hane eşleşmesi.
+
+            Normal kural: tam kısım referanstan 1 büyük; üç ondalık rakam
+            yalnızca yer değiştirebilir, rakam değişimi yapılamaz.
+            Özel kural: 1.xxx biçimindeki referansın son iki ondalık hanesi
+            11 ise 22/33/.../99; 10 ise 10/20/.../90/00 aranır.
+            Özel eşleşmeler normal +1/permütasyon şartından bağımsızdır.
             """
             ref = _odds_parts(reference_price)
             cand = _odds_parts(candidate_price)
             if ref is None or cand is None:
                 return False
-            if cand[0] != ref[0] + 1:
-                return False
-            if rule_keep_pattern and sorted(_Counter(ref[1]).values()) != sorted(_Counter(cand[1]).values()):
-                return False
-            for arrangement in _permutations(cand[1]):
-                if all(min((a - b) % 10, (b - a) % 10) <= rule_max_shift for a, b in zip(ref[1], arrangement)):
+
+            # Özel takip grupları yalnızca 1.xxx (dört rakamlı) referanslarda çalışır.
+            if ref[0] == 1:
+                ref_ending = ref[1][-2:]
+                cand_ending = cand[1][-2:]
+                if ref_ending == "11" and cand_ending in _DOUBLE_ENDINGS:
                     return True
-            return False
+                if ref_ending == "10" and cand_ending in _TEN_ENDINGS:
+                    return True
+
+            # Kesin permütasyon: tam kısım +1, ondalık rakamlar aynı çoklu küme.
+            return cand[0] == ref[0] + 1 and sorted(cand[1]) == sorted(ref[1])
 
         reference_signatures = {
             identity: _digit_signature(price)
@@ -953,10 +945,10 @@ with st.container(border=True):
             )
             st.caption("Renkler: SARI satır = referans maç · KIRMIZI hücre = yeni kurala uyan pazar.")
             st.caption(
-                "Yeni kural (kırmızı): referans oranın tam kısmı +1 olmalı (1.965 → yalnızca 2.xxx); ondalık 3 rakam "
-                f"sırasından bağımsız eşleştirilir (permütasyon) ve her rakam ±{rule_max_shift} oynayabilir (0–9 dairesel: 9'dan sonra 0). "
-                + ("Rakam deseni aynı kalmalı: referansta 3 farklı rakam varsa yeni oranda da 3 farklı rakam olmalı. " if rule_keep_pattern else "")
-                +
+                "Yeni kural (kırmızı): Normal eşleşmede tam kısım referanstan +1 olmalı ve üç ondalık rakam "
+                "hiç değişmeden yalnızca yer değiştirmelidir (1.258 → 2.258, 2.285, 2.825, 2.852, 2.528 veya 2.582). "
+                "Özel eşleşmeler: referans 1.xxx ve son iki ondalık hanesi 11 ise adayın son iki hanesi 22/33/44/55/66/77/88/99; "
+                "10 ise 10/20/30/40/50/60/70/80/90/00 olmalıdır. Özel eşleşmeler +1/permütasyon şartından bağımsızdır. "
                 f"Oranı {min_trivial_odds:.2f}'in altındaki pazarlar sayılmaz; referansın kullanılabilir pazarlarının en az "
                 f"%{int(MARKET_TABLE_MIN_COVERAGE * 100)}'ini paylaşmayan maçlar listelenmez. "
                 "Ort. yakınlık % eşit yüzdelerde sıralamayı belirler."
