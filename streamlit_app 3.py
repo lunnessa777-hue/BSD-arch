@@ -735,6 +735,107 @@ if current_markets is not None and selected_fixture:
                             "aralığında ortak pazar ve skor koşullarını sağlayan geçmiş maç bulunamadı."
                         )
 
+                st.markdown("##### Alternatif yöntem · Pazar ailesi olasılık profili")
+                st.caption(
+                    "Bu alternatif ± tolerans veya rakam permütasyonu kullanmaz. Aynı pazar ailesinde "
+                    "aynı çizginin ortak sonuç oranlarını marjdan arındırılmış olasılıklara çevirir; "
+                    "Jensen–Shannon benzerliğiyle karşılaştırır. Her pazar ailesi eşit ağırlıktadır; "
+                    "eksik çizgi ve sonuçlar puanı düşürür. Deneysel sonuçtur, kalibre edilmiş tahmin değildir."
+                )
+                _profile_fingerprint = (
+                    str(selected_fixture.get("id")),
+                    _market_fingerprint,
+                    "family-jsd-v1",
+                )
+                if st.session_state.get("prediction_profile_cache_key") != _profile_fingerprint:
+                    st.session_state["prediction_profile_cache"] = _predict_scores_profile(
+                        current_markets,
+                        _target_date,
+                        exclude_event_id=selected_fixture.get("id"),
+                    )
+                    st.session_state["prediction_profile_cache_key"] = _profile_fingerprint
+                _profile_matches = st.session_state.get("prediction_profile_cache") or []
+                if _target_date is not None:
+                    _profile_window_matches = [
+                        candidate for candidate in _profile_matches
+                        if (_profile_date := _calendar_date(candidate["entry"].get("date"))) is not None
+                        and _window_start <= _profile_date < _target_date
+                    ]
+                else:
+                    _profile_window_matches = []
+
+                if _profile_matches:
+                    _profile_top = _profile_matches[:2]
+                    _profile_cols = st.columns(len(_profile_top))
+                    for _profile_idx, (_profile_col, _profile_candidate) in enumerate(
+                        zip(_profile_cols, _profile_top), start=1
+                    ):
+                        _profile_entry = _profile_candidate["entry"]
+                        _profile_col.metric(
+                            f"Alternatif skor {_profile_idx}",
+                            f"{_goal_text(_profile_entry.get('home_score'))}–{_goal_text(_profile_entry.get('away_score'))}",
+                            f"Profil %{_profile_candidate['profile_pct']:.1f}",
+                        )
+                    st.dataframe(
+                        [
+                            {
+                                "Sıra": idx,
+                                "Alternatif skor": f"{_goal_text(candidate['entry'].get('home_score'))}–{_goal_text(candidate['entry'].get('away_score'))}",
+                                "Profil benzerliği %": f"{candidate['profile_pct']:.1f}%",
+                                "Pazar ailesi kapsama %": f"{candidate['family_coverage']:.1f}%",
+                                "Karşılaştırılan çizgi": candidate["compared_lines"],
+                                "Tarih": candidate["entry"].get("date") or "—",
+                                "Lig": _league_label(candidate["entry"]) or "—",
+                                "Karşılaşma": f"{candidate['entry'].get('home_team') or '—'} – {candidate['entry'].get('away_team') or '—'}",
+                            }
+                            for idx, candidate in enumerate(_profile_top, start=1)
+                        ],
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                    if _profile_window_matches:
+                        from collections import defaultdict as _profile_defaultdict
+                        _profile_sample = _profile_window_matches[:_sample_k]
+                        _profile_groups = _profile_defaultdict(list)
+                        for candidate in _profile_sample:
+                            entry = candidate["entry"]
+                            score = f"{_goal_text(entry.get('home_score'))}–{_goal_text(entry.get('away_score'))}"
+                            _profile_groups[score].append(candidate)
+                        _profile_distribution = [
+                            {
+                                "Skor": score,
+                                "Tekrar": len(group),
+                                "Örneklem payı %": len(group) / len(_profile_sample) * 100.0,
+                                "Ortalama profil benzerliği %": sum(x["profile_pct"] for x in group) / len(group),
+                            }
+                            for score, group in _profile_groups.items()
+                        ]
+                        _profile_distribution.sort(
+                            key=lambda row: (row["Tekrar"], row["Ortalama profil benzerliği %"]),
+                            reverse=True,
+                        )
+                        st.dataframe(
+                            [
+                                {
+                                    **row,
+                                    "Örneklem payı %": f"{row['Örneklem payı %']:.1f}%",
+                                    "Ortalama profil benzerliği %": f"{row['Ortalama profil benzerliği %']:.1f}%",
+                                }
+                                for row in _profile_distribution
+                            ],
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+                        st.caption(
+                            f"Aynı { _lookback_days } günlük maç öncesi pencerede {len(_profile_window_matches)} maç bulundu; "
+                            f"alternatif modelin ilk {len(_profile_sample)} maçı kullanıldı. "
+                            "Örneklem payı gelecek maç olasılığı değildir."
+                        )
+                    else:
+                        st.info("Seçilen maç öncesi gün aralığında alternatif model için uygun geçmiş maç bulunamadı.")
+                else:
+                    st.info("Alternatif model için yeterli ortak pazar ailesi bulunan geçmiş maç bulunamadı.")
+
                 st.caption(
                     "Sıralama önce ağırlıklı oran yakınlığına göre yapılır: tam oran=1; tolerans içindeki eşleşmeler 1 ile 0.5 arasında; "
                     "yalnızca permütasyonla eşleşenler 0.5'ten başlayıp oran farkıyla azalır. Eşleşmeyen ve eksik pazarlar 0 katkı verir. "
