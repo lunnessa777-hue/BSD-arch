@@ -300,14 +300,14 @@ def main():
             writer.writeheader()
             writer.writerows(match_rows)
     else:
-        match_csv.write_text("No eligible target fixtures.\\n", encoding="utf-8")
+        match_csv.write_text("No eligible target fixtures.\n", encoding="utf-8")
     if candidate_rows:
         with candidate_csv.open("w", newline="", encoding="utf-8-sig") as handle:
             writer = csv.DictWriter(handle, fieldnames=list(candidate_rows[0].keys()))
             writer.writeheader()
             writer.writerows(candidate_rows)
     else:
-        candidate_csv.write_text("No eligible candidates.\\n", encoding="utf-8")
+        candidate_csv.write_text("No eligible candidates.\n", encoding="utf-8")
     summary_json.write_text(json.dumps(aggregate, ensure_ascii=False, indent=2), encoding="utf-8")
 
     lines = [
@@ -340,9 +340,9 @@ def main():
         "Sonuçlar tahmin olasılığı değildir. Arşiv dönemi kısa veya örneklem küçükse başarı farkı güvenilir genelleme için yeterli olmayabilir. "
         "Yeni kural mevcut yöntemi ancak daha geniş ve ileri-zamanlı testlerde tutarlı biçimde geçerse ana uygulamaya alınmalıdır.",
     ]
-    summary_md.write_text("\\n".join(lines) + "\\n", encoding="utf-8")
-    print("\\n".join(lines))
-    print(f"\\nWrote: {match_csv}, {candidate_csv}, {summary_json}, {summary_md}")
+    summary_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines))
+    print(f"\nWrote: {match_csv}, {candidate_csv}, {summary_json}, {summary_md}")
 
 
 if __name__ == "__main__":
