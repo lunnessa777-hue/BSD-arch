@@ -351,6 +351,8 @@ def _predict_scores(current_markets, exclude_event_id=None):
             continue
         old = entry["markets"]
         common = exact = within = permuted = matched = 0
+        similarity_sum = 0.0
+        tolerance = Decimal(str(PREDICTION_TOLERANCE))
         for identity, ref_price in reference.items():
             previous = old.get(identity)
             if previous is None:
@@ -372,17 +374,30 @@ def _predict_scores(current_markets, exclude_event_id=None):
                 permuted += 1
             if is_within or is_permuted:
                 matched += 1
+
+            # Continuous market-level quality: exact=1; tolerance matches
+            # decline smoothly from 1 to 0.5; permutation-only matches start
+            # at 0.5 at the tolerance boundary and decay with odds distance.
+            # Missing and non-matching markets contribute zero. Dividing by
+            # all reference markets also penalizes incomplete market coverage.
+            if is_exact:
+                similarity_sum += 1.0
+            elif is_within and tolerance > 0:
+                similarity_sum += 1.0 - 0.5 * float(difference / tolerance)
+            elif is_permuted and tolerance > 0 and difference > 0:
+                similarity_sum += 0.5 * float(tolerance / difference)
         if common < min_common:
             continue
         coverage = common / total * 100.0
         raw_pct = matched / common * 100.0
-        # Coverage-adjusted match rate prevents a candidate sharing only a
-        # small subset of markets from outranking a broader, equally strong match.
+        # Binary coverage-adjusted match rate remains visible for transparency.
         adjusted_pct = matched / total * 100.0
+        similarity_pct = similarity_sum / total * 100.0
         candidates.append({
             "pct": raw_pct,
             "coverage": coverage,
             "adjusted_pct": adjusted_pct,
+            "similarity_pct": similarity_pct,
             "matched": matched,
             "exact": exact,
             "within": within,
@@ -392,7 +407,7 @@ def _predict_scores(current_markets, exclude_event_id=None):
         })
     candidates.sort(
         key=lambda c: (
-            c["adjusted_pct"], c["pct"], c["exact"], c["common"],
+            c["similarity_pct"], c["adjusted_pct"], c["pct"], c["exact"], c["common"],
             str(c["entry"].get("date") or "")
         ),
         reverse=True,
@@ -437,7 +452,7 @@ if current_markets is not None and selected_fixture:
                 _market_fingerprint,
                 PREDICTION_TOLERANCE,
                 PREDICTION_MIN_COVERAGE,
-                "decimal-tolerans-0004+coverage-rank-v7",
+                "decimal-tolerans-0004+graded-similarity-v8",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 st.session_state["prediction_cache"] = _predict_scores(
@@ -471,6 +486,7 @@ if current_markets is not None and selected_fixture:
                             "Eşleşme %": f"{_c['pct']:.1f}%",
                             "Pazar kapsama %": f"{_c['coverage']:.1f}%",
                             "Düzeltilmiş eşleşme %": f"{_c['adjusted_pct']:.1f}%",
+                            "Oran yakınlığı %": f"{_c['similarity_pct']:.1f}%",
                             "Tam oran": _c["exact"],
                             f"±{PREDICTION_TOLERANCE:.3f} içinde": _c["within"],
                             "Permütasyon": _c["permuted"],
@@ -555,6 +571,7 @@ if current_markets is not None and selected_fixture:
                             "Ortalama eşleşme %": sum(x["pct"] for x in _group) / _count,
                             "Ortalama kapsama %": sum(x["coverage"] for x in _group) / _count,
                             "Ortalama düzeltilmiş %": sum(x["adjusted_pct"] for x in _group) / _count,
+                            "Ortalama oran yakınlığı %": sum(x["similarity_pct"] for x in _group) / _count,
                             "En yüksek eşleşme %": max(x["pct"] for x in _group),
                         })
                     _score_distribution.sort(
@@ -575,6 +592,7 @@ if current_markets is not None and selected_fixture:
                                 "Ortalama eşleşme %": f"{row['Ortalama eşleşme %']:.1f}%",
                                 "Ortalama kapsama %": f"{row['Ortalama kapsama %']:.1f}%",
                                 "Ortalama düzeltilmiş %": f"{row['Ortalama düzeltilmiş %']:.1f}%",
+                                "Ortalama oran yakınlığı %": f"{row['Ortalama oran yakınlığı %']:.1f}%",
                                 "En yüksek eşleşme %": f"{row['En yüksek eşleşme %']:.1f}%",
                             }
                             for row in _score_distribution
@@ -592,7 +610,9 @@ if current_markets is not None and selected_fixture:
                         )
 
                 st.caption(
-                    "Sıralama, ortak pazarlardaki eşleşme oranını pazar kapsama oranıyla düzelterek yapılır. "
+                    "Sıralama önce ağırlıklı oran yakınlığına göre yapılır: tam oran=1; tolerans içindeki eşleşmeler 1 ile 0.5 arasında; "
+                    "yalnızca permütasyonla eşleşenler 0.5'ten başlayıp oran farkıyla azalır. Eşleşmeyen ve eksik pazarlar 0 katkı verir. "
+                    "Düzeltilmiş eşleşme % ayrıca ikili eşleşme sayısını toplam referans pazarına böler. "
                     f"Arşivdeki tüm maçlar, bu maçın {len(current_markets)} pazar oranıyla tam oran ve ±{PREDICTION_TOLERANCE:.3f} toleransla "
                     "ya da permütasyon kuralıyla karşılaştırıldı. Permütasyon: tam kısım aynı kalır, son 3 ondalık rakamın yeri değişir "
                     "(örn. 1.375 ~ 1.357 / 1.537 / 1.573 / 1.735 / 1.753). Bir pazar bu kurallardan en az birine uyarsa eşleşir "
