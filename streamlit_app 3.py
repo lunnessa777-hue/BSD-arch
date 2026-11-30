@@ -289,7 +289,7 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.00050     # ±0.0010 absolute odds difference (exact odds are included)
+PREDICTION_TOLERANCE = 0.002     # 0.2% relative odds difference (two-sided; exact odds included)
 PREDICTION_MIN_COVERAGE = 0.5    # a candidate must share at least half of the reference markets
 PREDICTION_TOLERANCE_MIN_ODDS = 1.10
 
@@ -309,8 +309,8 @@ def _odds_decimal(price):
 def _predict_scores(current_markets, exclude_event_id=None):
     """Return all eligible archived matches ranked by odds-market match %.
 
-    A market matches when the odds are exactly equal or differ by at most
-    PREDICTION_TOLERANCE.
+    A market matches when abs(previous - reference) / reference
+    is at most PREDICTION_TOLERANCE.
     Match % = matching markets / markets present in both matches. Only matches
     with a known full-time score can be candidates. The UI uses the top two for
     the headline rows and a configurable nearest-K sample for score frequencies.
@@ -347,7 +347,8 @@ def _predict_scores(current_markets, exclude_event_id=None):
             common += 1
             difference = abs(ref_price - price)
             is_exact = difference == Decimal("0.000")
-            is_within = difference <= Decimal(str(PREDICTION_TOLERANCE))
+            relative_difference = difference / ref_price
+            is_within = relative_difference <= Decimal(str(PREDICTION_TOLERANCE))
             if is_exact:
                 exact += 1
             if is_within:
@@ -453,7 +454,7 @@ if current_markets is not None and selected_fixture:
                             "Pazar kapsama %": f"{_c['coverage']:.1f}%",
                             "Düzeltilmiş eşleşme %": f"{_c['adjusted_pct']:.1f}%",
                             "Tam oran": _c["exact"],
-                            f"±{PREDICTION_TOLERANCE:.3f} içinde": _c["within"],
+                            f"%{PREDICTION_TOLERANCE * 100:.2f} oransal tolerans içinde": _c["within"],
                             "Eşleşen pazar": _c["matched"],
                             "Ortak pazar": _c["common"],
                             "Ev sahibi": _c["entry"].get("home_team") or "—",
@@ -573,8 +574,8 @@ if current_markets is not None and selected_fixture:
 
                 st.caption(
                     "Sıralama, ortak pazarlardaki eşleşme oranını pazar kapsama oranıyla düzelterek yapılır. "
-                    f"Arşivdeki tüm maçlar, bu maçın {len(current_markets)} pazar oranıyla tam oran veya ±{PREDICTION_TOLERANCE:.3f} toleransla karşılaştırıldı. "
-                    "Bir pazar, oranlar arasındaki mutlak fark bu toleransın içindeyse eşleşir (Eşleşen pazar). "
+                    f"Arşivdeki tüm maçlar, bu maçın {len(current_markets)} pazar oranıyla tam eşleşme veya %{PREDICTION_TOLERANCE * 100:.2f} oransal toleransla karşılaştırıldı. "
+                    "Bir pazar, mutlak oran farkının analiz oranına bölünmesiyle bulunan değer toleransın içindeyse eşleşir (Eşleşen pazar). "
                     "Eşleşme % = eşleşen pazar ÷ iki maçta da bulunan pazar. "
                     "Yalnızca pazarların en az yarısını paylaşan ve skoru bilinen maçlar aday sayılır."
                 )
