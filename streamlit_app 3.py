@@ -417,6 +417,123 @@ def _predict_scores(current_markets, exclude_event_id=None):
     return candidates
 
 
+def _predict_scores_profile(current_markets, target_date, exclude_event_id=None):
+    """Alternative score ranking using market-family-balanced probability profiles.
+
+    For each market + period family, compare each line's normalized implied
+    probability distribution over shared outcomes using Jensen-Shannon distance.
+    Missing outcomes/lines/families contribute zero rather than disappearing.
+    """
+    from collections import defaultdict
+    from math import ceil, log2, sqrt
+
+    history, _stats = backend.historical_market_index()
+    reference = defaultdict(lambda: defaultdict(dict))
+    for identity, item in (current_markets or {}).items():
+        try:
+            price = float(item.get("price"))
+        except (TypeError, ValueError):
+            continue
+        if not (price > 1 and price < float("inf")):
+            continue
+        family = (
+            str(item.get("market") or "").strip().casefold(),
+            str(item.get("period") or "full_time").strip().casefold(),
+        )
+        line = str(item.get("line")) if item.get("line") is not None else "__no_line__"
+        reference[family][line][identity] = price
+
+    total_families = len(reference)
+    if not total_families or target_date is None:
+        return []
+
+    def _normalized_inverse(prices):
+        inverse = [1.0 / price for price in prices]
+        total = sum(inverse)
+        return [value / total for value in inverse] if total > 0 else []
+
+    def _js_similarity(left, right):
+        midpoint = [(a + b) / 2.0 for a, b in zip(left, right)]
+        divergence = 0.0
+        for p, q, m in zip(left, right, midpoint):
+            if p > 0:
+                divergence += 0.5 * p * log2(p / m)
+            if q > 0:
+                divergence += 0.5 * q * log2(q / m)
+        return max(0.0, min(1.0, 1.0 - sqrt(max(0.0, divergence))))
+
+    minimum_families = max(1, ceil(total_families * PREDICTION_MIN_COVERAGE))
+    ranked = []
+    for entry in history:
+        if exclude_event_id is not None and str(entry.get("event_id")) == str(exclude_event_id):
+            continue
+        if entry.get("home_score") is None or entry.get("away_score") is None:
+            continue
+        candidate_date = _calendar_date(entry.get("date"))
+        if candidate_date is None or candidate_date >= target_date:
+            continue
+
+        old = entry.get("markets") or {}
+        family_scores = []
+        covered_families = 0
+        compared_lines = 0
+        for family, reference_lines in reference.items():
+            line_scores = []
+            for line, reference_outcomes in reference_lines.items():
+                shared = [
+                    (identity, ref_price, old.get(identity))
+                    for identity, ref_price in reference_outcomes.items()
+                    if old.get(identity) is not None
+                ]
+                shared = [
+                    (identity, ref_price, previous.get("price"))
+                    for identity, ref_price, previous in shared
+                    if previous.get("price") is not None
+                    and float(previous.get("price")) > 1
+                ]
+                # At least two common outcomes are required for a meaningful
+                # probability distribution (a single outcome normalizes to 100%).
+                if len(shared) < 2:
+                    line_scores.append(0.0)
+                    continue
+                ref_prices = [item[1] for item in shared]
+                old_prices = [float(item[2]) for item in shared]
+                ref_prob = _normalized_inverse(ref_prices)
+                old_prob = _normalized_inverse(old_prices)
+                similarity = _js_similarity(ref_prob, old_prob)
+                outcome_coverage = len(shared) / len(reference_outcomes)
+                line_scores.append(similarity * outcome_coverage)
+                compared_lines += 1
+
+            family_score = sum(line_scores) / len(reference_lines) if reference_lines else 0.0
+            family_scores.append(family_score)
+            if any(score > 0 for score in line_scores):
+                covered_families += 1
+
+        if covered_families < minimum_families:
+            continue
+        profile_similarity = sum(family_scores) / total_families * 100.0
+        ranked.append({
+            "profile_pct": profile_similarity,
+            "family_coverage": covered_families / total_families * 100.0,
+            "covered_families": covered_families,
+            "total_families": total_families,
+            "compared_lines": compared_lines,
+            "entry": entry,
+        })
+
+    ranked.sort(
+        key=lambda item: (
+            item["profile_pct"],
+            item["family_coverage"],
+            item["compared_lines"],
+            str(item["entry"].get("date") or ""),
+        ),
+        reverse=True,
+    )
+    return ranked
+
+
 current_markets = st.session_state.get("current_markets")
 selected_fixture = st.session_state.get("selected_fixture")
 if current_markets is not None and selected_fixture:
