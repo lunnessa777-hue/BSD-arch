@@ -306,24 +306,11 @@ def _odds_decimal(price):
         return None
 
 
-def _perm_signature(price):
-    """Permutation key: keep the integer part and permute the 3 decimal digits.
-
-    1.375 -> ("1", "357"); 1.357, 1.537, 1.573, 1.735 and 1.753 match.
-    """
-    number = _odds_decimal(price)
-    if number is None:
-        return None
-    whole, decimals = format(number, ".3f").split(".")
-    return whole, "".join(sorted(decimals))
-
-
 def _predict_scores(current_markets, exclude_event_id=None):
     """Return all eligible archived matches ranked by odds-market match %.
 
-    A market matches when (a) the odds are exactly equal or differ by at most
-    PREDICTION_TOLERANCE, OR (b) the permutation rule holds: same whole part and
-    the last 3 decimal digits are a permutation of the reference's digits.
+    A market matches when the odds are exactly equal or differ by at most
+    PREDICTION_TOLERANCE.
     Match % = matching markets / markets present in both matches. Only matches
     with a known full-time score can be candidates. The UI uses the top two for
     the headline rows and a configurable nearest-K sample for score frequencies.
@@ -341,7 +328,6 @@ def _predict_scores(current_markets, exclude_event_id=None):
     total = len(reference)
     if not total:
         return []
-    reference_signatures = {identity: _perm_signature(price) for identity, price in reference.items()}
     min_common = max(1, ceil(total * PREDICTION_MIN_COVERAGE))
     candidates = []
     for entry in history:
@@ -350,7 +336,7 @@ def _predict_scores(current_markets, exclude_event_id=None):
         if entry.get("home_score") is None or entry.get("away_score") is None:
             continue
         old = entry["markets"]
-        common = exact = within = permuted = matched = 0
+        common = exact = within = matched = 0
         for identity, ref_price in reference.items():
             previous = old.get(identity)
             if previous is None:
@@ -362,15 +348,11 @@ def _predict_scores(current_markets, exclude_event_id=None):
             difference = abs(ref_price - price)
             is_exact = difference == Decimal("0.000")
             is_within = difference <= Decimal(str(PREDICTION_TOLERANCE))
-            ref_signature = reference_signatures.get(identity)
-            is_permuted = ref_signature is not None and ref_signature == _perm_signature(price)
             if is_exact:
                 exact += 1
             if is_within:
                 within += 1
-            if is_permuted and not is_exact:
-                permuted += 1
-            if is_within or is_permuted:
+            if is_within:
                 matched += 1
         if common < min_common:
             continue
@@ -386,7 +368,6 @@ def _predict_scores(current_markets, exclude_event_id=None):
             "matched": matched,
             "exact": exact,
             "within": within,
-            "permuted": permuted,
             "common": common,
             "entry": entry,
         })
@@ -437,7 +418,7 @@ if current_markets is not None and selected_fixture:
                 _market_fingerprint,
                 PREDICTION_TOLERANCE,
                 PREDICTION_MIN_COVERAGE,
-                "decimal-tolerans-0005+coverage-rank-v6",
+                "decimal-tolerans-0003+coverage-rank-v7-no-permutation",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 st.session_state["prediction_cache"] = _predict_scores(
@@ -473,7 +454,6 @@ if current_markets is not None and selected_fixture:
                             "Düzeltilmiş eşleşme %": f"{_c['adjusted_pct']:.1f}%",
                             "Tam oran": _c["exact"],
                             f"±{PREDICTION_TOLERANCE:.3f} içinde": _c["within"],
-                            "Permütasyon": _c["permuted"],
                             "Eşleşen pazar": _c["matched"],
                             "Ortak pazar": _c["common"],
                             "Ev sahibi": _c["entry"].get("home_team") or "—",
@@ -593,10 +573,8 @@ if current_markets is not None and selected_fixture:
 
                 st.caption(
                     "Sıralama, ortak pazarlardaki eşleşme oranını pazar kapsama oranıyla düzelterek yapılır. "
-                    f"Arşivdeki tüm maçlar, bu maçın {len(current_markets)} pazar oranıyla tam oran ve ±{PREDICTION_TOLERANCE:.3f} toleransla "
-                    "ya da permütasyon kuralıyla karşılaştırıldı. Permütasyon: tam kısım aynı kalır, son 3 ondalık rakamın yeri değişir "
-                    "(örn. 1.375 ~ 1.357 / 1.537 / 1.573 / 1.735 / 1.753). Bir pazar bu kurallardan en az birine uyarsa eşleşir "
-                    "(Eşleşen pazar); \"Permütasyon\" sütunu yalnızca bu kuralla eşleşenleri sayar, birebir aynılar hariç. "
+                    f"Arşivdeki tüm maçlar, bu maçın {len(current_markets)} pazar oranıyla tam oran veya ±{PREDICTION_TOLERANCE:.3f} toleransla karşılaştırıldı. "
+                    "Bir pazar, oranlar arasındaki mutlak fark bu toleransın içindeyse eşleşir (Eşleşen pazar). "
                     "Eşleşme % = eşleşen pazar ÷ iki maçta da bulunan pazar. "
                     "Yalnızca pazarların en az yarısını paylaşan ve skoru bilinen maçlar aday sayılır."
                 )
