@@ -479,6 +479,7 @@ def _predict_scores_profile(current_markets, target_date, exclude_event_id=None)
         compared_lines = 0
         for family, reference_lines in reference.items():
             line_scores = []
+            family_has_comparable_line = False
             for line, reference_outcomes in reference_lines.items():
                 shared = [
                     (identity, ref_price, old.get(identity))
@@ -496,6 +497,7 @@ def _predict_scores_profile(current_markets, target_date, exclude_event_id=None)
                 if len(shared) < 2:
                     line_scores.append(0.0)
                     continue
+                family_has_comparable_line = True
                 ref_prices = [item[1] for item in shared]
                 old_prices = [float(item[2]) for item in shared]
                 ref_prob = _normalized_inverse(ref_prices)
@@ -507,7 +509,7 @@ def _predict_scores_profile(current_markets, target_date, exclude_event_id=None)
 
             family_score = sum(line_scores) / len(reference_lines) if reference_lines else 0.0
             family_scores.append(family_score)
-            if any(score > 0 for score in line_scores):
+            if family_has_comparable_line:
                 covered_families += 1
 
         if covered_families < minimum_families:
