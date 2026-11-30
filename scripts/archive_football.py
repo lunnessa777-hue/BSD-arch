@@ -36,6 +36,8 @@ RECENT_HOURS = 36            # finished matches newer than this may still need t
 STALE_HOURS = 72             # older matches without a result are not re-checked any more
 CLOSING_GRACE_HOURS = 4      # stop waiting for closing odds this long after kickoff
 STATE_FILE = "fetch_state.json.gz"
+UPCOMING_WINDOW_DAYS = 3     # the upcoming list is fetched in windows, nearest days first
+UPCOMING_CARRY_HOURS = 6     # keep a just-started fixture in the upcoming snapshot for this long
 
 
 def parse_args():
@@ -78,12 +80,29 @@ def get_value(item: dict, *keys: str):
     return None
 
 
-def atomic_gzip_json(path: Path, payload):
+CHANGES = {"data": 0}  # number of data files that really changed in this run
+
+
+def atomic_gzip_json(path: Path, payload, track: bool = True) -> bool:
+    """Write gzip JSON only when the content changed (and with a fixed gzip timestamp).
+
+    Returns True when the file was written. This keeps quiet runs from producing byte-different
+    files, so git sees no change and no commit is made.
+    """
+    import io
+
+    if path.exists() and read_gzip_json(path) == payload:
+        return False
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(path.suffix + ".tmp")
-    with gzip.open(temp, "wt", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+    buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as gz:
+        gz.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    temp.write_bytes(buffer.getvalue())
     temp.replace(path)
+    if track:
+        CHANGES["data"] += 1
+    return True
 
 
 def read_gzip_json(path: Path):
@@ -357,6 +376,7 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
     now = now or datetime.now(timezone.utc)
 
     day_dir = root / f"{start.isoformat()}_{end.isoformat()}"
+    changes_before = CHANGES["data"]
     all_events = client.paginated("events/", {
         "date_from": start.isoformat(),
         "date_to": end.isoformat(),
@@ -449,6 +469,7 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
             odds_path.parent.mkdir(parents=True, exist_ok=True)
             import shutil
             shutil.copy2(legacy_path, odds_path)
+            CHANGES["data"] += 1
             odds_ids.add(event_key)
             skipped.append(event_key)
             continue
@@ -485,7 +506,9 @@ def archive_range(client: BSDClient, start: date, end: date, max_events: int, ro
         "api_requests": client.request_count,
         "odds_scope": "Free-plan consensus odds; not bookmaker-level tick history",
     }
-    atomic_gzip_json(day_dir / "manifest.json.gz", manifest)
+    manifest_path = day_dir / "manifest.json.gz"
+    if CHANGES["data"] > changes_before or not manifest_path.exists():
+        atomic_gzip_json(manifest_path, manifest, track=False)
     result = {
         "date_from": start.isoformat(),
         "date_to": end.isoformat(),
@@ -529,13 +552,21 @@ def main():
     today_key = now.date().isoformat()
     used_before = int(state["requests_by_day"].get(today_key, 0))
 
+    def _state_fingerprint():
+        return json.dumps({k: v for k, v in state.items() if k != "requests_by_day"}, sort_keys=True)
+
+    fingerprint_before = _state_fingerprint()
+
     try:
         _run(client, args, start, end, root, now, state, archived, odds_ids, used_before)
     finally:
         # Persist what was learned (and today's request count) even if a later step failed.
         state["requests_by_day"][today_key] = used_before + client.request_count
         prune_state(state, now)
-        save_state(root, state)
+        # Quiet runs (only list requests, nothing changed) do not rewrite the state file, so no
+        # commit is made; their few requests are then not added to the daily counter.
+        if CHANGES["data"] > 0 or _state_fingerprint() != fingerprint_before or not (root / STATE_FILE).exists():
+            save_state(root, state)
 
 
 def _run(client, args, start, end, root, now, state, archived, odds_ids, used_today=0):
@@ -604,7 +635,8 @@ def _run(client, args, start, end, root, now, state, archived, odds_ids, used_to
     if upcoming_ran:
         try:
             archive_upcoming(client, root, state=state, now=now, every_hours=args.upcoming_every_hours,
-                             today_refresh_hours=args.upcoming_today_refresh_hours)
+                             today_refresh_hours=args.upcoming_today_refresh_hours,
+                             request_limit=max(args.daily_budget - used_today, client.request_count))
         except Exception as exc:
             upcoming_error = exc
             print(f"Upcoming snapshot collection failed: {exc}", file=sys.stderr)
@@ -619,7 +651,9 @@ def _run(client, args, start, end, root, now, state, archived, odds_ids, used_to
     summary["api_requests_used_today"] = used_today + client.request_count
     if upcoming_error:
         summary["upcoming_error"] = str(upcoming_error)
-    atomic_gzip_json(summary_dir / "run_manifest.json.gz", summary)
+    run_manifest_path = summary_dir / "run_manifest.json.gz"
+    if CHANGES["data"] > 0 or not run_manifest_path.exists():
+        atomic_gzip_json(run_manifest_path, summary, track=False)
     print(json.dumps({
         "events_total_from_api": summary["events_total_from_api"],
         "events_archived": summary["events_archived"],
@@ -725,7 +759,7 @@ def deduplicate_archive(root: Path):
 
 def archive_upcoming(client: BSDClient, root: Path, horizon_days: int = 45, max_events: int = 500,
                      state: dict | None = None, now: datetime | None = None, every_hours: float = 6.0,
-                     today_refresh_hours: float = 12.0):
+                     today_refresh_hours: float = 12.0, request_limit: int | None = None):
     """Persist upcoming fixtures and their current consensus odds for app-side lookup."""
     state = state if state is not None else load_state(root)
     now = now or datetime.now(timezone.utc)
@@ -737,26 +771,61 @@ def archive_upcoming(client: BSDClient, root: Path, horizon_days: int = 45, max_
         print(json.dumps({"upcoming_skipped": True, "age_hours": round(age, 1)}), flush=True)
         return {"events": 0, "odds_refreshed": 0, "odds_skipped": 0, "failures": 0, "skipped": True}
 
+    changes_before = CHANGES["data"]
     today = now.date()
     end = today + timedelta(days=horizon_days)
-    # Stop paging as soon as max_events rows were collected (the rest was discarded anyway).
-    events = client.paginated("events/", {
-        "status": "upcoming",
-        "date_from": today.isoformat(),
-        "date_to": end.isoformat(),
-    }, max_items=max_events)
-    truncated = client.last_truncated
-    events_total = len(events)
-    events = events[:max_events]
+    # The API lists events NEWEST FIRST, so cutting the list at max_events would keep the matches
+    # farthest in the future and drop today's. Fetch the horizon in date windows, nearest days
+    # first, stop once enough matches were collected, then sort by kickoff and keep the nearest.
+    collected, seen_ids = [], set()
+    window_start = today
+    while window_start <= end and len(collected) < max_events:
+        window_end = min(window_start + timedelta(days=UPCOMING_WINDOW_DAYS - 1), end)
+        batch = client.paginated("events/", {
+            "status": "upcoming",
+            "date_from": window_start.isoformat(),
+            "date_to": window_end.isoformat(),
+        })
+        for event in batch:
+            key = str(event.get("id") or event.get("event_id") or "")
+            if key and key in seen_ids:
+                continue
+            seen_ids.add(key)
+            collected.append(event)
+        window_start = window_end + timedelta(days=1)
+    far_future = datetime.max.replace(tzinfo=timezone.utc)
+    collected.sort(key=lambda e: parse_kickoff(e) or far_future)
+    truncated = len(collected) > max_events or window_start <= end
+    events_total = len(collected)
+    events = collected[:max_events]
+
+    # Keep fixtures that kicked off a few hours ago (they leave the API's upcoming list at kickoff)
+    # so they stay searchable in the app until their result and odds reach the dated archive.
+    carried_ids = set()
+    previous_snapshot = read_gzip_json(out / "events.json.gz")
+    if isinstance(previous_snapshot, list):
+        current_ids = {str(e.get("id") or e.get("event_id")) for e in events}
+        for old_event in previous_snapshot:
+            if not isinstance(old_event, dict):
+                continue
+            old_id = str(old_event.get("id") or old_event.get("event_id") or "")
+            kickoff = parse_kickoff(old_event)
+            if (old_id and old_id not in current_ids and kickoff is not None
+                    and now - timedelta(hours=UPCOMING_CARRY_HOURS) <= kickoff <= now):
+                events.append(old_event)
+                carried_ids.add(old_id)
     atomic_gzip_json(out / "events.json.gz", events)
     state["upcoming_listed_at"] = now.isoformat()
     completed, skipped, failures = 0, 0, []
+    budget_stopped = 0
     refreshed_event_ids, skipped_event_ids = [], []
     for event in events:
         event_id = event.get("id") or event.get("event_id")
         if event_id is None:
             continue
         event_key = str(event_id)
+        if event_key in carried_ids:
+            continue
         odds_path = out / "odds" / f"{event_id}.json.gz"
         event_date = str(get_value(event, "event_date", "date", "kickoff_at") or "")[:10]
         # Opening prices do not change. Fetch when the file is missing; for today's fixtures
@@ -771,6 +840,9 @@ def archive_upcoming(client: BSDClient, root: Path, horizon_days: int = 45, max_
                 skipped += 1
                 skipped_event_ids.append(event_key)
                 continue
+        if request_limit is not None and client.request_count >= request_limit:
+            budget_stopped += 1
+            continue
         try:
             # The per-event summary exposes only a small fixed set. The odds
             # feed returns every consensus market/selection available for the match.
@@ -794,11 +866,15 @@ def archive_upcoming(client: BSDClient, root: Path, horizon_days: int = 45, max_
         "max_events_cap": max_events,
         "odds_archived": completed,
         "odds_skipped_existing": skipped,
+        "odds_deferred_by_budget": budget_stopped,
+        "carried_from_previous_snapshot": len(carried_ids),
         "odds_refreshed_event_ids": refreshed_event_ids,
         "odds_skipped_existing_event_ids": skipped_event_ids,
         "failures": failures, "retrieved_at_utc": datetime.now(timezone.utc).isoformat(),
     }
-    atomic_gzip_json(out / "manifest.json.gz", manifest)
+    upcoming_manifest = out / "manifest.json.gz"
+    if CHANGES["data"] > changes_before or not upcoming_manifest.exists():
+        atomic_gzip_json(upcoming_manifest, manifest, track=False)
     print(json.dumps({"upcoming_events": len(events), "upcoming_odds_refreshed": completed,
                       "upcoming_odds_skipped": skipped,
                       "upcoming_failures": len(failures)}, ensure_ascii=False), flush=True)
