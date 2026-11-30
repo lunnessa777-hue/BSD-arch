@@ -1,0 +1,48 @@
+name: Tahmin Skor family-balance backtest
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/backtest_prediction_score_families.py"
+      - ".github/workflows/prediction-score-backtest.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout archived data
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install application dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Compile backtest
+        run: python -m py_compile app.py scripts/backtest_prediction_score_families.py
+      - name: Run offline walk-forward backtest
+        env:
+          BACKTEST_MAX_TARGETS: "500"
+          BSD_API_KEY: ""
+        run: python scripts/backtest_prediction_score_families.py
+      - name: Publish readable run summary
+        if: always()
+        run: |
+          if [ -f backtest-results/summary.md ]; then
+            cat backtest-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Backtest did not produce a summary. Check the job logs for the failure." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload CSV and summary files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tahmin-skor-backtest-results
+          path: backtest-results/
+          if-no-files-found: warn
+          retention-days: 30
