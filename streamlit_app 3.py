@@ -460,7 +460,35 @@ if current_markets is not None and selected_fixture:
                 )
                 st.session_state["prediction_cache_key"] = _predict_key
             _all_matches = st.session_state.get("prediction_cache") or []
-            _top_matches = _all_matches[:2]
+
+            from datetime import date as _date_type, datetime as _datetime_type, timedelta as _timedelta
+
+            def _calendar_date(value):
+                if value in (None, ""):
+                    return None
+                if isinstance(value, _datetime_type):
+                    return value.date()
+                if isinstance(value, _date_type):
+                    return value
+                _date_text = str(value).strip()
+                try:
+                    return _datetime_type.fromisoformat(_date_text.replace("Z", "+00:00")).date()
+                except (TypeError, ValueError):
+                    try:
+                        return _date_type.fromisoformat(_date_text[:10])
+                    except (TypeError, ValueError):
+                        return None
+
+            _target_date = _calendar_date(selected_fixture.get("date"))
+            # Historical backtests must never use matches played on or after
+            # the target fixture date (prevents future-information leakage).
+            _prior_matches = [
+                candidate for candidate in _all_matches
+                if _target_date is not None
+                and (_candidate_date := _calendar_date(candidate["entry"].get("date"))) is not None
+                and _candidate_date < _target_date
+            ]
+            _top_matches = _prior_matches[:2]
 
             def _goal_text(value):
                 try:
@@ -503,25 +531,6 @@ if current_markets is not None and selected_fixture:
                     hide_index=True,
                 )
                 st.markdown("##### Maçtan önceki günlerdeki benzer maçların skor dağılımı")
-                from datetime import date as _date_type, datetime as _datetime_type, timedelta as _timedelta
-
-                def _calendar_date(value):
-                    if value in (None, ""):
-                        return None
-                    if isinstance(value, _datetime_type):
-                        return value.date()
-                    if isinstance(value, _date_type):
-                        return value
-                    _date_text = str(value).strip()
-                    try:
-                        return _datetime_type.fromisoformat(_date_text.replace("Z", "+00:00")).date()
-                    except (TypeError, ValueError):
-                        try:
-                            return _date_type.fromisoformat(_date_text[:10])
-                        except (TypeError, ValueError):
-                            return None
-
-                _target_date = _calendar_date(selected_fixture.get("date"))
                 _lookback_days = st.selectbox(
                     "Maçtan önceki kaç gün incelensin?",
                     [1, 2, 3],
@@ -539,7 +548,7 @@ if current_markets is not None and selected_fixture:
                 if _target_date is not None:
                     _window_start = _target_date - _timedelta(days=_lookback_days)
                     _window_matches = [
-                        candidate for candidate in _all_matches
+                        candidate for candidate in _prior_matches
                         if (_candidate_date := _calendar_date(candidate["entry"].get("date"))) is not None
                         and _window_start <= _candidate_date < _target_date
                     ]
