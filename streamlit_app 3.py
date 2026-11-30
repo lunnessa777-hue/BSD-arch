@@ -291,40 +291,14 @@ if fixtures:
 
 PREDICTION_TOLERANCE = 0.03      # ±0.03 absolute odds difference (exact odds are included)
 PREDICTION_MIN_COVERAGE = 0.5    # a candidate must share at least half of the reference markets
-PREDICTION_TOLERANCE_MIN_ODDS = 1.10  # reference odds below this get NO tolerance (only exact equality / permutation); 1.00 = off
-PREDICTION_PERM_MAX_DIFF = 0.10  # a permutation only counts when the odds differ by at most this; 9.99 = no limit
-PREDICTION_NEIGHBORS = 25        # nearest matches kept for the score distribution (top 2 are shown as "Tahmin skor")
-PREDICTION_FINISHED = {"finished", "complete", "completed", "ended", "ft", "full_time"}
-
-
-def _perm_signature(price):
-    """Permutation key: whole part stays fixed, the last 3 decimal digits are sorted.
-
-    1.375 -> ("1", "357"); 1.357, 1.537, 1.573, 1.735 and 1.753 give the same key.
-    """
-    from decimal import Decimal, InvalidOperation
-
-    try:
-        number = Decimal(str(price).strip().replace(",", "."))
-        if not number.is_finite() or number <= 1:
-            return None
-        whole, decimals = format(number.quantize(Decimal("0.001")), ".3f").split(".")
-        return whole, "".join(sorted(decimals))
-    except (InvalidOperation, TypeError, ValueError):
-        return None
 
 
 def _predict_scores(current_markets, exclude_event_id=None):
     """Scan every archived match and return the 2 with the highest match %.
 
-    A market matches when (a) the odds are exactly equal or differ by at most
-    PREDICTION_TOLERANCE, OR (b) the permutation rule holds: same whole part and
-    the last 3 decimal digits are a permutation of the reference's digits.
-    The permutation only counts when the odds also differ by at most
-    PREDICTION_PERM_MAX_DIFF. Match % = matching markets / markets present in both
-    matches. Only FINISHED matches with a known full-time score can be candidates
-    (a live match's running score is not a result). Returns the nearest
-    PREDICTION_NEIGHBORS matches, best first.
+    A market matches when the odds are exactly equal or differ by at most
+    PREDICTION_TOLERANCE. Match % = matching markets / markets present in both
+    matches. Only matches with a known full-time score can be candidates.
     """
     from math import ceil
 
@@ -338,7 +312,6 @@ def _predict_scores(current_markets, exclude_event_id=None):
     total = len(reference)
     if not total:
         return []
-    reference_signatures = {identity: _perm_signature(price) for identity, price in reference.items()}
     min_common = max(1, ceil(total * PREDICTION_MIN_COVERAGE))
     candidates = []
     for entry in history:
@@ -346,11 +319,8 @@ def _predict_scores(current_markets, exclude_event_id=None):
             continue
         if entry.get("home_score") is None or entry.get("away_score") is None:
             continue
-        entry_status = str(entry.get("status") or "").strip().lower()
-        if entry_status and entry_status not in PREDICTION_FINISHED:
-            continue  # live / postponed / cancelled: the score is not a final result
         old = entry["markets"]
-        common = exact = within = permuted = matched = 0
+        common = exact = within = 0
         for identity, ref_price in reference.items():
             previous = old.get(identity)
             if previous is None:
@@ -361,43 +331,24 @@ def _predict_scores(current_markets, exclude_event_id=None):
                 continue
             common += 1
             difference = round(abs(ref_price - price), 3)
-            is_exact = difference == 0
-            # Çok düşük oranlı (neredeyse kesin) pazarlarda tolerans uygulanmaz: yalnızca birebir aynı oran sayılır.
-            is_within = (
-                difference <= PREDICTION_TOLERANCE
-                if ref_price >= PREDICTION_TOLERANCE_MIN_ODDS
-                else is_exact
-            )
-            ref_signature = reference_signatures.get(identity)
-            is_permuted = (
-                ref_signature is not None
-                and ref_signature == _perm_signature(price)
-                and difference <= PREDICTION_PERM_MAX_DIFF
-            )
-            if is_exact:
+            if difference == 0:
                 exact += 1
-            if is_within:
+            if difference <= PREDICTION_TOLERANCE:
                 within += 1
-            if is_permuted and not is_exact:
-                permuted += 1
-            if is_within or is_permuted:
-                matched += 1
         if common < min_common:
             continue
         candidates.append({
-            "pct": matched / common * 100.0,
-            "matched": matched,
+            "pct": within / common * 100.0,
             "exact": exact,
             "within": within,
-            "permuted": permuted,
             "common": common,
             "entry": entry,
         })
     candidates.sort(
-        key=lambda c: (c["pct"], c["matched"], c["exact"], str(c["entry"].get("date") or "")),
+        key=lambda c: (c["pct"], c["within"], c["exact"], str(c["entry"].get("date") or "")),
         reverse=True,
     )
-    return candidates[:PREDICTION_NEIGHBORS]
+    return candidates[:2]
 
 
 current_markets = st.session_state.get("current_markets")
@@ -406,7 +357,7 @@ if current_markets is not None and selected_fixture:
     with st.container(border=True):
         st.markdown("#### 03 · Maçın mevcut pazarları")
         st.write(f"**{selected_fixture['home_team']} – {selected_fixture['away_team']}**")
-        st.caption(f"{selected_fixture.get('date') or ''} · {_league_label(selected_fixture)} · {'Geçmiş arşiv / açılış oranları' if selected_fixture.get('archive_type') == 'historical' else 'Yaklaşan maç arşivi / açılış oranları'}")
+        st.caption(f"{selected_fixture.get('date') or ''} · {_league_label(selected_fixture)} · {'Geçmiş arşiv / açılış oranları' if selected_fixture.get('archive_type') == 'historical' else 'Yaklaşan maç arşivi / güncel oranlar'}")
         current_rows = []
         for item in current_markets.values():
             current_rows.append({
@@ -424,22 +375,13 @@ if current_markets is not None and selected_fixture:
             st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
         st.markdown("##### Tahmin skor")
         if current_markets:
-            # The key also carries a token of the loaded archive index, so refreshing the archive
-            # recomputes the prediction instead of showing a stale one.
-            _hist_list, _hist_stats = backend.historical_market_index()
-            _history_token = (id(_hist_list), len(_hist_list))
-            _predict_key = (
-                str(selected_fixture.get("id")), len(current_markets), PREDICTION_TOLERANCE,
-                PREDICTION_TOLERANCE_MIN_ODDS, PREDICTION_MIN_COVERAGE, PREDICTION_PERM_MAX_DIFF,
-                PREDICTION_NEIGHBORS, _history_token, "tolerans+permutasyon-v4",
-            )
+            _predict_key = (str(selected_fixture.get("id")), len(current_markets))
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 st.session_state["prediction_cache"] = _predict_scores(
                     current_markets, exclude_event_id=selected_fixture.get("id")
                 )
                 st.session_state["prediction_cache_key"] = _predict_key
-            _neighbors = st.session_state.get("prediction_cache") or []
-            _top_matches = _neighbors[:2]
+            _top_matches = st.session_state.get("prediction_cache") or []
 
             def _goal_text(value):
                 try:
@@ -464,9 +406,7 @@ if current_markets is not None and selected_fixture:
                             "Tahmin skor": f"{_goal_text(_c['entry'].get('home_score'))}–{_goal_text(_c['entry'].get('away_score'))}",
                             "Eşleşme %": f"{_c['pct']:.1f}%",
                             "Tam oran": _c["exact"],
-                            f"±{PREDICTION_TOLERANCE:.2f} içinde*": _c["within"],
-                            "Permütasyon": _c["permuted"],
-                            "Eşleşen pazar": _c["matched"],
+                            f"±{PREDICTION_TOLERANCE:.2f} içinde": _c["within"],
                             "Ortak pazar": _c["common"],
                             "Ev sahibi": _c["entry"].get("home_team") or "—",
                             "Deplasman": _c["entry"].get("away_team") or "—",
@@ -480,51 +420,9 @@ if current_markets is not None and selected_fixture:
                 )
                 st.caption(
                     f"Arşivdeki tüm maçlar, bu maçın {len(current_markets)} pazar oranıyla tam oran ve ±{PREDICTION_TOLERANCE:.2f} toleransla "
-                    "ya da permütasyon kuralıyla karşılaştırıldı. Permütasyon: tam kısım aynı kalır, son 3 ondalık rakamın yeri değişir "
-                    f"(örn. 1.375 ~ 1.357); oran farkı en fazla {PREDICTION_PERM_MAX_DIFF:.2f} olmalı, uzak oranlar tesadüf sayılır. Bir pazar bu kurallardan en az birine uyarsa eşleşir "
-                    "(Eşleşen pazar); \"Permütasyon\" sütunu yalnızca bu kuralla eşleşenleri sayar, birebir aynılar hariç. "
-                    "Eşleşme % = eşleşen pazar ÷ iki maçta da bulunan pazar. "
-                    f"* Oranı {PREDICTION_TOLERANCE_MIN_ODDS:.2f}'in altındaki pazarlarda tolerans uygulanmaz (yalnızca birebir aynı oran eşleşir). "
-                    "Yalnızca pazarların en az yarısını paylaşan ve BİTMİŞ (skoru kesinleşmiş) maçlar aday sayılır."
+                    "karşılaştırıldı. Eşleşme % = eşleşen pazar ÷ iki maçta da bulunan pazar. "
+                    "Yalnızca pazarların en az yarısını paylaşan ve skoru bilinen maçlar aday sayılır."
                 )
-
-                # --- En benzer maçların skor dağılımı (2 maçın kopyasından daha sağlam bir eğilim) ---
-                if len(_neighbors) >= 5:
-                    from collections import Counter as _Counter
-
-                    _pairs = []
-                    for _c in _neighbors:
-                        try:
-                            _pairs.append((
-                                int(float(_c["entry"].get("home_score"))),
-                                int(float(_c["entry"].get("away_score"))),
-                            ))
-                        except (TypeError, ValueError):
-                            continue
-                    if _pairs:
-                        _n = len(_pairs)
-                        _p_home = sum(1 for h, a in _pairs if h > a) / _n * 100
-                        _p_draw = sum(1 for h, a in _pairs if h == a) / _n * 100
-                        _p_away = sum(1 for h, a in _pairs if h < a) / _n * 100
-                        _p_over = sum(1 for h, a in _pairs if h + a >= 3) / _n * 100
-                        _p_btts = sum(1 for h, a in _pairs if h > 0 and a > 0) / _n * 100
-                        st.markdown(f"##### En benzer {_n} maçın skor dağılımı")
-                        st.write(
-                            f"**1:** %{_p_home:.0f} · **X:** %{_p_draw:.0f} · **2:** %{_p_away:.0f} · "
-                            f"**2.5 üst:** %{_p_over:.0f} · **KG var:** %{_p_btts:.0f}"
-                        )
-                        st.dataframe(
-                            [
-                                {"Skor": f"{h}–{a}", "Maç sayısı": c, "Oran": f"{c / _n * 100:.0f}%"}
-                                for (h, a), c in _Counter(_pairs).most_common(6)
-                            ],
-                            use_container_width=True,
-                            hide_index=True,
-                        )
-                        st.caption(
-                            f"Bu {_n} maçın eşleşme yüzdesi {_neighbors[-1]['pct']:.1f}% – {_neighbors[0]['pct']:.1f}% arasında. "
-                            "Küçük bir örneklemdir: kesin skor tahmini değil, eğilim olarak okuyun."
-                        )
         if st.button("TÜM PAZARLARLA GEÇMİŞ MAÇLARI KARŞILAŞTIR  →", type="primary", use_container_width=True, disabled=not bool(current_markets)):
             with st.spinner("Tüm pazarlar tarihsel açılış oranlarıyla karşılaştırılıyor..."):
                 ranked, stats = backend.rank_historical_market_matches(current_markets)
