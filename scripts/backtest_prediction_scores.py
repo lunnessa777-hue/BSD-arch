@@ -105,7 +105,7 @@ def baseline_rank(target_markets, candidates):
 
 
 def group_profile(markets):
-    groups = defaultdict(dict)
+    groups = defaultdict(lambda: defaultdict(dict))
     for key, item in markets.items():
         family = (
             str(item.get("market") or "").strip().casefold(),
