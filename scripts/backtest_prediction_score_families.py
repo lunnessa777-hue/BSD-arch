@@ -29,6 +29,7 @@ import app as backend
 TOLERANCE = Decimal("0.003")
 MIN_COVERAGE = 0.50
 TOP_K = (1, 3, 5, 10)
+# Evenly spaced target sample keeps the walk-forward test bounded on large archives.
 MAX_TARGETS = max(1, int(os.environ.get("BACKTEST_MAX_TARGETS", "500")))
 OUTPUT_DIR = Path(os.environ.get("BACKTEST_OUTPUT_DIR", "backtest-results"))
 
