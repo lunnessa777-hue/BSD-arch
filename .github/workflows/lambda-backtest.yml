@@ -55,7 +55,11 @@ jobs:
         run: python scripts/test_backtest_lambda_calibration_rolling.py
       - name: Evaluate expanding-window calibration (offline only)
         run: python scripts/backtest_lambda_calibration_rolling.py
-      - name: Test league-specific calibration (offline only)\n        run: python scripts/test_backtest_lambda_calibration_league.py\n      - name: Evaluate league-specific calibration with shrinkage (offline only)\n        run: python scripts/backtest_lambda_calibration_league.py\n      - name: Upload lambda backtest report
+      - name: Test league-specific calibration (offline only)
+        run: python scripts/test_backtest_lambda_calibration_league.py
+      - name: Evaluate league-specific calibration with shrinkage (offline only)
+        run: python scripts/backtest_lambda_calibration_league.py
+      - name: Upload lambda backtest report
         uses: actions/upload-artifact@v4
         with:
           name: lambda-backtest-report
