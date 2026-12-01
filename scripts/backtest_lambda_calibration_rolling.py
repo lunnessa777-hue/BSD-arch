@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import csv
 import json
+import sys
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 from scripts.backtest_lambda_calibration_holdout import _fit_linear, _metrics
 
-ROOT = Path(__file__).resolve().parents[1]
 INPUT = ROOT / "reports" / "lambda_backtest" / "predictions.csv"
 OUT = ROOT / "reports" / "lambda_backtest" / "calibration_rolling"
 
