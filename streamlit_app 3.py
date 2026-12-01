@@ -306,19 +306,30 @@ def _odds_decimal(price):
         return None
 
 
-def _predict_scores(current_markets, exclude_event_id=None):
-    """Return all eligible archived matches ranked by odds-market match %.
+def _predict_scores(current_markets, exclude_event_id=None, target_date=None):
+    """Rank archived analogues by continuous odds distance, using only pre-match data.
 
-    A market matches when abs(previous - reference) / reference
-    is at most PREDICTION_TOLERANCE.
-    Match % = matching markets / markets present in both matches. Only matches
-    with a known full-time score can be candidates. The UI uses the top two for
-    the headline rows and a configurable nearest-K sample for score frequencies.
+    The 0.68% tolerance remains a diagnostic count, not the primary ranking
+    criterion. Primary rank is the smallest mean relative odds difference across
+    shared markets, with coverage and exact matches as tie-breakers.
     """
     from math import ceil
-
-    history, _stats = backend.historical_market_index()
+    from datetime import datetime, timezone
     from decimal import Decimal
+
+    def _parse_dt(value):
+        if value in (None, ""):
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    cutoff = _parse_dt(target_date)
+    history, _stats = backend.historical_market_index()
 
     reference = {}
     for identity, item in (current_markets or {}).items():
@@ -333,10 +344,18 @@ def _predict_scores(current_markets, exclude_event_id=None):
     for entry in history:
         if exclude_event_id is not None and str(entry.get("event_id")) == str(exclude_event_id):
             continue
+        if cutoff is not None:
+            candidate_date = _parse_dt(entry.get("date"))
+            # A retrospective fixture may only use matches that had finished
+            # before its kickoff; unknown or same/later timestamps are excluded.
+            if candidate_date is None or candidate_date >= cutoff:
+                continue
         if entry.get("home_score") is None or entry.get("away_score") is None:
             continue
         old = entry["markets"]
         common = exact = within = matched = 0
+        relative_differences = []
+        absolute_differences = []
         for identity, ref_price in reference.items():
             previous = old.get(identity)
             if previous is None:
@@ -348,20 +367,24 @@ def _predict_scores(current_markets, exclude_event_id=None):
             difference = abs(ref_price - price)
             is_exact = difference == Decimal("0.000")
             relative_difference = difference / ref_price
+            relative_differences.append(float(relative_difference))
+            absolute_differences.append(float(difference))
             is_within = relative_difference <= Decimal(str(PREDICTION_TOLERANCE))
             if is_exact:
                 exact += 1
             if is_within:
                 within += 1
-            if is_within:
                 matched += 1
         if common < min_common:
             continue
         coverage = common / total * 100.0
         raw_pct = matched / common * 100.0
-        # Coverage-adjusted match rate prevents a candidate sharing only a
-        # small subset of markets from outranking a broader, equally strong match.
         adjusted_pct = matched / total * 100.0
+        sorted_relative = sorted(relative_differences)
+        median_relative = (
+            sorted_relative[common // 2] if common % 2
+            else (sorted_relative[common // 2 - 1] + sorted_relative[common // 2]) / 2
+        )
         candidates.append({
             "pct": raw_pct,
             "coverage": coverage,
@@ -370,17 +393,17 @@ def _predict_scores(current_markets, exclude_event_id=None):
             "exact": exact,
             "within": within,
             "common": common,
+            "mean_relative_difference": sum(relative_differences) / common,
+            "median_relative_difference": median_relative,
+            "mean_absolute_odds_difference": sum(absolute_differences) / common,
             "entry": entry,
         })
-    candidates.sort(
-        key=lambda c: (
-            c["adjusted_pct"], c["pct"], c["exact"], c["common"],
-            str(c["entry"].get("date") or "")
-        ),
-        reverse=True,
-    )
-    # Keep the full ranked candidate set: the UI shows the top two matches
-    # separately and computes score frequencies over a configurable nearest-K sample.
+    # Stable date tie-break: newest eligible historical match first.
+    candidates.sort(key=lambda c: str(c["entry"].get("date") or ""), reverse=True)
+    candidates.sort(key=lambda c: (
+        c["mean_relative_difference"], -c["coverage"], -c["exact"], -c["common"]
+    ))
+    # Keep all analogues; the UI displays the two closest and a nearest-K score distribution.
     return candidates
 
 
@@ -467,11 +490,14 @@ if current_markets is not None and selected_fixture:
                 _market_fingerprint,
                 PREDICTION_TOLERANCE,
                 PREDICTION_MIN_COVERAGE,
-                "relative-tolerans-0070+coverage-rank-v8-no-permutation",
+                str(selected_fixture.get("date") or ""),
+                "continuous-relative-distance+strict-pre-match-v1",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 st.session_state["prediction_cache"] = _predict_scores(
-                    current_markets, exclude_event_id=selected_fixture.get("id")
+                    current_markets,
+                    exclude_event_id=selected_fixture.get("id"),
+                    target_date=selected_fixture.get("date"),
                 )
                 st.session_state["prediction_cache_key"] = _predict_key
             _all_matches = st.session_state.get("prediction_cache") or []
@@ -501,6 +527,8 @@ if current_markets is not None and selected_fixture:
                             "Eşleşme %": f"{_c['pct']:.1f}%",
                             "Pazar kapsama %": f"{_c['coverage']:.1f}%",
                             "Düzeltilmiş eşleşme %": f"{_c['adjusted_pct']:.1f}%",
+                            "Ort. göreli oran farkı": f"%{_c['mean_relative_difference'] * 100:.3f}",
+                            "Ort. mutlak oran farkı": f"{_c['mean_absolute_odds_difference']:.3f}",
                             "Tam oran": _c["exact"],
                             f"%{PREDICTION_TOLERANCE * 100:.2f} oransal tolerans içinde": _c["within"],
                             "Eşleşen pazar": _c["matched"],
@@ -621,11 +649,12 @@ if current_markets is not None and selected_fixture:
                         )
 
                 st.caption(
-                    "Sıralama, ortak pazarlardaki eşleşme oranını pazar kapsama oranıyla düzelterek yapılır. "
-                    f"Arşivdeki tüm maçlar, bu maçın {len(current_markets)} pazar oranıyla tam eşleşme veya %{PREDICTION_TOLERANCE * 100:.2f} oransal toleransla karşılaştırıldı. "
-                    "Bir pazar, mutlak oran farkının analiz oranına bölünmesiyle bulunan değer toleransın içindeyse eşleşir (Eşleşen pazar). "
-                    "Eşleşme % = eşleşen pazar ÷ iki maçta da bulunan pazar. "
-                    "Yalnızca pazarların en az yarısını paylaşan ve skoru bilinen maçlar aday sayılır."
+                    "Sıralama, ortak pazarlardaki ortalama göreli oran farkının en küçüğüne göre yapılır; "
+                    "tolerans yüzdesi yalnızca ek eşleşme göstergesidir. "
+                    f"Oranlar {len(current_markets)} pazar kimliğinde, 0.001 hassasiyetinde karşılaştırılır. "
+                    f"%{PREDICTION_TOLERANCE * 100:.2f} tolerans içindeki pazar sayısı ayrıca gösterilir. "
+                    "Yalnızca referans maçın başlama saatinden önce oynanmış, pazarların en az yarısını paylaşan "
+                    "ve tam zaman skoru bilinen maçlar aday sayılır."
                 )
         if st.button("TÜM PAZARLARLA GEÇMİŞ MAÇLARI KARŞILAŞTIR  →", type="primary", use_container_width=True, disabled=not bool(current_markets)):
             with st.spinner("Tüm pazarlar tarihsel açılış oranlarıyla karşılaştırılıyor..."):
