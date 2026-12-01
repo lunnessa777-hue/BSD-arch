@@ -102,6 +102,7 @@ def run_backtest(events: list[dict], last_n: int = 5) -> tuple[list[dict], dict]
             "date": kickoff.isoformat(),
             "home_team": home,
             "away_team": away,
+            "league": backend.event_league_name(event) or "Unknown league",
             "home_key": backend.norm_name(home),
             "away_key": backend.norm_name(away),
             "home_goals": hg,
@@ -142,6 +143,7 @@ def run_backtest(events: list[dict], last_n: int = 5) -> tuple[list[dict], dict]
                 "kickoff": fixture["date"],
                 "home_team": fixture["home_team"],
                 "away_team": fixture["away_team"],
+                "league": fixture["league"],
                 "actual_home_goals": fixture["home_goals"],
                 "actual_away_goals": fixture["away_goals"],
                 "home_lambda": (home_scored + away_conceded) / 2,
@@ -200,7 +202,7 @@ def main():
 
     csv_path = out / "predictions.csv"
     fields = [
-        "event_id", "kickoff", "home_team", "away_team",
+        "event_id", "kickoff", "home_team", "away_team", "league",
         "actual_home_goals", "home_lambda", "home_baseline", "home_sample",
         "actual_away_goals", "away_lambda", "away_baseline", "away_sample",
     ]
