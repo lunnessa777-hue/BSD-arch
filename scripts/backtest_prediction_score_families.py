@@ -14,7 +14,9 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as backend
 
 TOLERANCES = (0.0068, 0.0070)
