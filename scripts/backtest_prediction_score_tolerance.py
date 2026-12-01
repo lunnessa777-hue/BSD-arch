@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline tolerance sweep for the four Tahmin Skor ranking formulas."""
+# This analysis uses archived snapshots only; it never requests live API data.
 from __future__ import annotations
 
 import json
