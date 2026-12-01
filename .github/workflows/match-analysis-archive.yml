@@ -36,9 +36,9 @@ jobs:
         run: python -m pip install requests
       - name: Collect free BSD match-analysis data
         env:
-          BSD_API_KEY: \${{ secrets.BSD_API_KEY }}
-          MAX_EVENTS: \${{ inputs.max_events }}
-          MAX_REQUESTS: \${{ inputs.max_requests }}
+          BSD_API_KEY: ${{ secrets.BSD_API_KEY }}
+          MAX_EVENTS: ${{ inputs.max_events }}
+          MAX_REQUESTS: ${{ inputs.max_requests }}
         run: |
           python scripts/archive_match_analysis.py \
             --max-events "$MAX_EVENTS" \
