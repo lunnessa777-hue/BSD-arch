@@ -14,7 +14,7 @@ permissions:
 jobs:
   backtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Checkout archived data
         uses: actions/checkout@v4
@@ -30,7 +30,7 @@ jobs:
         run: python scripts/test_backtest_prediction_score_families.py
       - name: Run offline multi-league walk-forward backtest
         env:
-          BACKTEST_MAX_TARGETS: "500"
+          BACKTEST_MAX_TARGETS: "2000"
           BSD_API_KEY: ""
         run: python scripts/backtest_prediction_score_families.py
       - name: Publish readable run summary
