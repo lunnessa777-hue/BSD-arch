@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 from datetime import datetime, timezone
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.analyze_prediction_tolerance import (
     build_candidate_rows, odds_decimal, parse_dt, rank_continuous, rank_at_tolerance,
 )
