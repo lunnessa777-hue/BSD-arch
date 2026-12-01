@@ -1,0 +1,51 @@
+name: Tahmin Skor tolerance robustness sweep
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/backtest_prediction_score_families.py"
+      - "scripts/backtest_prediction_score_tolerance.py"
+      - "scripts/test_backtest_prediction_score_tolerance.py"
+      - ".github/workflows/prediction-score-tolerance.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  tolerance-sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install application dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Compile tolerance analysis
+        run: python -m py_compile app.py scripts/backtest_prediction_score_families.py scripts/backtest_prediction_score_tolerance.py scripts/test_backtest_prediction_score_tolerance.py
+      - name: Test tolerance grid (synthetic only)
+        run: python scripts/test_backtest_prediction_score_tolerance.py
+      - name: Run offline tolerance robustness sweep
+        env:
+          TOLERANCE_MAX_TARGETS: "2000"
+          BACKTEST_MAX_TARGETS: "2000"
+          BSD_API_KEY: ""
+        run: python scripts/backtest_prediction_score_tolerance.py
+      - name: Publish report
+        if: always()
+        run: |
+          if [ -f tolerance-results/summary.md ]; then
+            cat tolerance-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Tolerance sweep did not produce a summary. Check job logs." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload tolerance report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tahmin-skor-tolerance-robustness
+          path: tolerance-results/
+          if-no-files-found: warn
+          retention-days: 30
