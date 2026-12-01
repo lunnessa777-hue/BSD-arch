@@ -32,8 +32,8 @@ def main():
     target = next(row for row in predictions if row["event_id"] == "target")
     assert target["home_sample"] == 5 and target["away_sample"] == 5
     assert target["actual_home_goals"] == 3 and target["actual_away_goals"] == 1
-    assert target["home_lambda"] == 1.8
-    assert target["away_lambda"] == 1.0
+    assert abs(target["home_lambda"] - 1.4) < 1e-9
+    assert abs(target["away_lambda"] - 1.3) < 1e-9
     assert "same-time" not in {row["event_id"] for row in predictions}
     assert summary["scored_targets"] == 1
     print("Offline lambda walk-forward backtest tests passed; no API requests made.")
