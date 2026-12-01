@@ -1,0 +1,48 @@
+name: Score model probability calibration - 200 match experiment
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/score_model_calibration_200.py"
+      - ".github/workflows/score-model-calibration-200.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  calibration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout archived data
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Compile isolated calibration experiment
+        run: python -m py_compile app.py scripts/backtest_prediction_score_families.py scripts/score_model_calibration_200.py
+      - name: Run 200-target offline calibration experiment
+        env:
+          BACKTEST_MAX_TARGETS: "200"
+          BSD_API_KEY: ""
+        run: python scripts/score_model_calibration_200.py
+      - name: Publish report
+        if: always()
+        run: |
+          if [ -f score-model-calibration-results/summary.md ]; then
+            cat score-model-calibration-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Calibration experiment did not produce a report. See logs." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload calibration results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: score-model-probability-calibration-200
+          path: score-model-calibration-results/
+          if-no-files-found: warn
+          retention-days: 30
