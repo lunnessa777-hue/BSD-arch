@@ -387,8 +387,8 @@ def _predict_scores(current_markets, exclude_event_id=None):
 current_markets = st.session_state.get("current_markets")
 selected_fixture = st.session_state.get("selected_fixture")
 
-# Pre-match expected goals (lambda), calculated only from archived matches
-# played before the selected fixture. Existing odds and score models remain untouched.
+# Pre-match expected goals (lambda), calculated from each team's latest matches
+# regardless of venue, and strictly before the selected fixture. Existing models untouched.
 if selected_fixture:
     st.markdown("##### Maç öncesi beklenen goller · model λ")
     _lambda_date = selected_fixture.get("date")
@@ -398,33 +398,35 @@ if selected_fixture:
         _lambda_home, _lambda_away, _lambda_date, last_n=5
     )
     if _lambda_result.get("home_lambda") is None or _lambda_result.get("away_lambda") is None:
-        st.info("Beklenen gol değerlerini hesaplamak için iki takımın da maç tarihinden önce arşivlenmiş en az bir uygun iç saha/deplasman maçı gerekli.")
+        st.info("Beklenen gol değerlerini hesaplamak için iki takımın da maç tarihinden önce arşivlenmiş en az bir tamamlanmış maçı gerekli.")
     else:
         _lambda_cols = st.columns(2)
         _lambda_cols[0].metric(f"{_lambda_home} · beklenen gol (λ)", f"{_lambda_result['home_lambda']:.2f}")
         _lambda_cols[1].metric(f"{_lambda_away} · beklenen gol (λ)", f"{_lambda_result['away_lambda']:.2f}")
         st.caption(
-            f"{_lambda_home}: son {_lambda_result['home_sample']} iç saha maçı · "
-            f"{_lambda_away}: son {_lambda_result['away_sample']} deplasman maçı. "
+            f"{_lambda_home}: son {_lambda_result['home_sample']} maçı · "
+            f"{_lambda_away}: son {_lambda_result['away_sample']} maçı (saha ayrımı olmadan). "
             "Yalnızca seçilen maçın başlama tarihinden önce tamamlanmış karşılaşmalar kullanılır."
         )
         st.caption(
-            "Hesap: Ev sahibi λ = (ev sahibinin iç saha attığı gol ortalaması + "
-            "rakibin deplasmanda yediği gol ortalaması) / 2. "
-            "Deplasman λ = (deplasmanın deplasmanda attığı gol ortalaması + "
-            "ev sahibinin iç sahada yediği gol ortalaması) / 2. "
-            "Bu değerler BSD xG verisi değil, arşiv sonuçlarından üretilen model tahminidir."
+            "Hesap: Ev sahibi λ = (ev sahibinin son maçlardaki attığı gol ortalaması + "
+            "deplasman takımının son maçlarda yediği gol ortalaması) / 2. "
+            "Deplasman λ = (deplasmanın son maçlardaki attığı gol ortalaması + "
+            "ev sahibinin son maçlarda yediği gol ortalaması) / 2. "
+            "İç saha/deplasman ayrımı yapılmaz. Bu değerler BSD xG verisi değil, "
+            "arşiv sonuçlarından üretilen model tahminidir."
         )
         with st.expander("λ hesaplamasında kullanılan son maçlar"):
             _lambda_rows = []
             for _team_role, _matches in (
-                (f"{_lambda_home} · iç saha", _lambda_result.get("home_matches", [])),
-                (f"{_lambda_away} · deplasman", _lambda_result.get("away_matches", [])),
+                (f"{_lambda_home} · son maçlar", _lambda_result.get("home_matches", [])),
+                (f"{_lambda_away} · son maçlar", _lambda_result.get("away_matches", [])),
             ):
                 for _match in _matches:
                     _lambda_rows.append({
                         "Örneklem": _team_role,
                         "Tarih": _match.get("date") or "—",
+                        "Saha": _match.get("venue") or "—",
                         "Karşılaşma": f"{_match.get('home_team')} – {_match.get('away_team')}",
                         "Skor": f"{_match.get('home_score')}–{_match.get('away_score')}",
                     })
