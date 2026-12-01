@@ -386,6 +386,242 @@ def _predict_scores(current_markets, exclude_event_id=None):
 
 current_markets = st.session_state.get("current_markets")
 selected_fixture = st.session_state.get("selected_fixture")
+
+# Match intelligence is shown directly beneath fixture selection, above the odds table.
+if selected_fixture:
+    st.markdown("##### BSD maç analizi · arşiv")
+    _analysis_id = selected_fixture.get("id")
+    _analysis_path = backend.DATA_ROOT / "analysis" / "matches" / f"{_analysis_id}.json.gz"
+    _analysis_record = backend.read_gzip_json(_analysis_path) if _analysis_path.exists() else None
+    if not isinstance(_analysis_record, dict):
+        st.info("Bu maç için henüz BSD analiz arşivi yok. GitHub Actions içindeki 'BSD match analysis archive' iş akışı manuel çalıştırıldığında veriler burada görünür.")
+    else:
+        _sections = _analysis_record.get("sections", {})
+        _cols = st.columns(4)
+        _cols[0].metric("Veri türü", sum(1 for v in _sections.values() if isinstance(v, dict) and v.get("available")))
+        _cols[1].metric("İstatistik", "Var" if _sections.get("stats", {}).get("available") else "Yok")
+        _cols[2].metric("Kadro", "Var" if _sections.get("lineups", {}).get("available") else "Yok")
+        _cols[3].metric("BSD tahmini", "Var" if _sections.get("prediction", {}).get("available") else "Yok")
+        if _sections.get("stats", {}).get("available"):
+            _stats_payload = _sections["stats"].get("data") or {}
+            _stats_root = _stats_payload.get("stats", _stats_payload) if isinstance(_stats_payload, dict) else {}
+            _home_stats = _stats_root.get("home", {}) if isinstance(_stats_root, dict) else {}
+            _away_stats = _stats_root.get("away", {}) if isinstance(_stats_root, dict) else {}
+            def _stat_value(_side, _key):
+                _value = _side.get(_key) if isinstance(_side, dict) else None
+                return _value.get("actual", _value.get("value")) if isinstance(_value, dict) else _value
+            _stat_rows = []
+            for _label, _key in (("xG", "xg"), ("Topa sahip olma %", "ball_possession"), ("Toplam şut", "total_shots"), ("İsabetli şut", "shots_on_target"), ("Korner", "corner_kicks"), ("Büyük fırsat", "big_chances")):
+                _home_value, _away_value = _stat_value(_home_stats, _key), _stat_value(_away_stats, _key)
+                if _home_value is not None or _away_value is not None:
+                    _stat_rows.append({"İstatistik": _label, selected_fixture.get("home_team", "Ev sahibi"): _home_value, selected_fixture.get("away_team", "Deplasman"): _away_value})
+            with st.expander("Maç istatistikleri ve xG", expanded=True):
+                if _stat_rows:
+                    st.dataframe(_stat_rows, use_container_width=True, hide_index=True)
+                else:
+                    st.info("Bu maçta görüntülenebilir istatistik alanı bulunmuyor.")
+                st.caption("BSD xg_estimated / estimated bayrakları xG'nin ölçülmüş mü tahmin edilmiş mi olduğunu belirtir.")
+        if _sections.get("lineups", {}).get("available"):
+            with st.expander("İlk 11 ve yedekler"):
+                st.json(_sections["lineups"].get("data"))
+        if _sections.get("prediction", {}).get("available"):
+            with st.expander("BSD tahminleri"):
+                st.json(_sections["prediction"].get("data"))
+                st.caption("Bağımsız karşılaştırma kaynağıdır; bizim modellerimizin yerine geçmez.")
+        if _sections.get("details", {}).get("available"):
+            _details = _sections["details"].get("data") or {}
+            if isinstance(_details, dict) and isinstance(_details.get("event"), dict):
+                _details = _details["event"]
+            _referee = _details.get("referee") or _details.get("referee_name") or "—"
+            _venue = _details.get("venue") or _details.get("venue_name") or "—"
+            _home_coach = _details.get("home_coach") or _details.get("home_manager") or "—"
+            _away_coach = _details.get("away_coach") or _details.get("away_manager") or "—"
+            with st.expander("Maç detayları · hakem, teknik direktör ve stat"):
+                st.write({"Hakem": _referee, "Stat": _venue, "Ev sahibi teknik direktör": _home_coach, "Deplasman teknik direktör": _away_coach})
+                st.json(_details)
+        if _sections.get("incidents", {}).get("available"):
+            with st.expander("Maç olayları"):
+                st.json(_sections["incidents"].get("data"))
+        # Current team form/squad is only valid for a future fixture. Showing
+        # today's squad on an old match would leak information from after kickoff.
+        if selected_fixture.get("archive_type") != "historical":
+            _analysis_event = _analysis_record.get("event", {}) or {}
+            for _side, _side_label in (("home", "Ev sahibi"), ("away", "Deplasman")):
+                _team_id = _analysis_event.get(f"{_side}_team_id")
+                _team_obj = _analysis_event.get(f"{_side}_team") or _analysis_event.get(_side)
+                if not _team_id and isinstance(_team_obj, dict):
+                    _team_id = _team_obj.get("id") or _team_obj.get("team_id")
+                if not _team_id:
+                    continue
+                _team_file = backend.DATA_ROOT / "analysis" / "teams" / f"{_team_id}.json.gz"
+                _team_record = backend.read_gzip_json(_team_file) if _team_file.exists() else None
+                if not isinstance(_team_record, dict):
+                    continue
+                with st.expander(f"{_side_label} · son form ve kadro durumu", expanded=True):
+                    _team_sections = _team_record.get("sections", {})
+                    _form_section = _team_sections.get("form") or {}
+                    _form = _form_section.get("data") if isinstance(_form_section, dict) else None
+                    if isinstance(_form, dict):
+                        _overall = _form.get("overall", {}) if isinstance(_form.get("overall"), dict) else {}
+                        _home_form = _form.get("home", {}) if isinstance(_form.get("home"), dict) else {}
+                        _away_form = _form.get("away", {}) if isinstance(_form.get("away"), dict) else {}
+                        st.caption(
+                            f"Form dönemi: {_form.get('from_date', '—')} – {_form.get('to_date', '—')} "
+                            f"· {_overall.get('matches', 0)} maçlık genel örneklem"
+                        )
+                        _form_cols = st.columns(4)
+                        _form_cols[0].metric("Form dizisi", str(_overall.get("form") or "—"))
+                        _form_cols[1].metric("Galibiyet", str(_overall.get("won", "—")))
+                        _form_cols[2].metric("Beraberlik", str(_overall.get("drawn", "—")))
+                        _form_cols[3].metric("Mağlubiyet", str(_overall.get("lost", "—")))
+                        _overall_cols = st.columns(4)
+                        _overall_cols[0].metric("Attığı gol", str(_overall.get("goals_for", "—")))
+                        _overall_cols[1].metric("Yediği gol", str(_overall.get("goals_against", "—")))
+                        _overall_cols[2].metric("Maç başı puan", str(_overall.get("points_per_match", "—")))
+                        _overall_cols[3].metric("Örneklem", str(_overall.get("matches", "—")))
+                        _split_rows = []
+                        for _split_label, _split in (("Genel", _overall), ("İç saha", _home_form), ("Deplasman", _away_form)):
+                            if _split:
+                                _split_rows.append({
+                                    "Bölüm": _split_label, "Maç": _split.get("matches", "—"),
+                                    "G": _split.get("won", "—"), "B": _split.get("drawn", "—"),
+                                    "M": _split.get("lost", "—"), "Attığı": _split.get("goals_for", "—"),
+                                    "Yediği": _split.get("goals_against", "—"),
+                                    "Puan/maç": _split.get("points_per_match", "—"),
+                                    "Form": _split.get("form", "—"),
+                                })
+                        if _split_rows:
+                            st.dataframe(_split_rows, use_container_width=True, hide_index=True)
+                    elif _form_section.get("available") is False:
+                        st.caption("Takım formu uç noktası bu kayıt için veri döndürmedi.")
+                    _squad_section = _team_sections.get("squad") or {}
+                    _squad = _squad_section.get("data") if isinstance(_squad_section, dict) else None
+                    if isinstance(_squad, dict):
+                        _players = _squad.get("players", [])
+                        st.caption(f"Kadro kaydı: {_squad.get('count', len(_players))} oyuncu")
+                    elif isinstance(_squad, list):
+                        _players = _squad
+                    else:
+                        _players = []
+                    _status_map = {
+                        "injured": "Sakat", "injury": "Sakat", "doubtful": "Şüpheli",
+                        "suspended": "Cezalı", "unavailable": "Oynayamaz",
+                        "available": "Uygun", "fit": "Hazır",
+                    }
+                    _missing = [
+                        p for p in _players if isinstance(p, dict)
+                        and str(p.get("availability") or "").strip().lower() in _status_map
+                        and _status_map[str(p.get("availability") or "").strip().lower()] not in ("Uygun", "Hazır")
+                    ]
+                    if _missing:
+                        st.markdown("**Eksik / durumu belirsiz oyuncular**")
+                        st.dataframe([{
+                            "Oyuncu": p.get("name") or p.get("short_name") or "—",
+                            "Pozisyon": p.get("position") or "—",
+                            "Durum": _status_map.get(str(p.get("availability") or "").strip().lower(), p.get("availability")),
+                            "Neden": p.get("injury_type") or "—",
+                            "Tahmini dönüş": p.get("injury_expected_return") or "—",
+                            "Son oynadığı": p.get("last_played_at") or "—",
+                        } for p in _missing], use_container_width=True, hide_index=True)
+                    elif _squad is not None:
+                        st.caption("Kadro arşivinde sakat, cezalı veya şüpheli olarak işaretlenmiş oyuncu bulunmuyor.")
+                    else:
+                        st.caption("Kadro verisi bu takım için arşivlenmemiş.")
+        else:
+            st.caption("Geçmiş maçta güncel form ve kadro verisi gösterilmez; maç sonrasındaki bilgiler geçmiş analize sızdırılmaz.")
+        _history_dir = backend.DATA_ROOT / "analysis" / "odds_history" / str(_analysis_id)
+        _history_files = sorted(_history_dir.glob("*.json.gz")) if _history_dir.exists() else []
+        st.caption(f"Oran hareket arşivi: {len(_history_files)} zaman damgalı consensus kaydı · Son güncelleme: {_analysis_record.get('updated_at_utc', 'bilinmiyor')}")
+        if len(_history_files) >= 2:
+            _movement = {}
+            for _snapshot_file in _history_files:
+                _snapshot = backend.read_gzip_json(_snapshot_file) or {}
+                _snapshot_rows = _snapshot.get("data", []) if isinstance(_snapshot, dict) else []
+                for _row in _snapshot_rows:
+                    if not isinstance(_row, dict):
+                        continue
+                    _market_key = (
+                        _row.get("market"), _row.get("period"), _row.get("line"), _row.get("outcome")
+                    )
+                    _price = _row.get("decimal_odds") or _row.get("current_decimal_odds") or _row.get("price")
+                    try:
+                        _price = float(_price)
+                    except (TypeError, ValueError):
+                        continue
+                    if _price <= 1:
+                        continue
+                    if _market_key not in _movement:
+                        _movement[_market_key] = {"first": _price, "last": _price, "observations": 0}
+                    _movement[_market_key]["last"] = _price
+                    _movement[_market_key]["observations"] += 1
+            _movement_rows = []
+            for _key, _value in _movement.items():
+                if _value["observations"] < 2:
+                    continue
+                _change = (_value["last"] / _value["first"] - 1) * 100
+                _movement_rows.append({
+                    "Pazar": _key[0] or "—", "Periyot": _key[1] or "—",
+                    "Çizgi": _key[2] if _key[2] is not None else "—",
+                    "Seçim": _key[3] or "—", "İlk oran": round(_value["first"], 3),
+                    "Son oran": round(_value["last"], 3), "Değişim %": round(_change, 2),
+                    "Gözlem": _value["observations"],
+                })
+            if _movement_rows:
+                with st.expander("Consensus oran hareketleri"):
+                    st.dataframe(
+                        sorted(_movement_rows, key=lambda row: abs(row["Değişim %"]), reverse=True),
+                        use_container_width=True, hide_index=True,
+                    )
+            else:
+                st.caption("Henüz aynı pazar/seçim için iki farklı zamanlı oran gözlemi yok.")
+
+    # Compact, schema-verified match intelligence summary.
+    if isinstance(_analysis_record, dict):
+        _verified_sections = _analysis_record.get("sections", {})
+        _verified_stats = (_verified_sections.get("stats") or {}).get("data") or {}
+        _verified_stats_root = _verified_stats.get("stats", _verified_stats) if isinstance(_verified_stats, dict) else {}
+        _verified_home = _verified_stats_root.get("home", {}) if isinstance(_verified_stats_root, dict) else {}
+        _verified_away = _verified_stats_root.get("away", {}) if isinstance(_verified_stats_root, dict) else {}
+        _verified_prediction = (_verified_sections.get("prediction") or {}).get("data") or {}
+        _verified_markets = _verified_prediction.get("markets", {}) if isinstance(_verified_prediction, dict) else {}
+        _verified_result = _verified_markets.get("match_result", {}) if isinstance(_verified_markets, dict) else {}
+        _verified_xg = _verified_markets.get("expected_goals", {}) if isinstance(_verified_markets, dict) else {}
+        _verified_model = _verified_prediction.get("model", {}) if isinstance(_verified_prediction, dict) else {}
+        _verified_lineups = (_verified_sections.get("lineups") or {}).get("data") or {}
+        _verified_lineup_root = _verified_lineups.get("lineups", {}) if isinstance(_verified_lineups, dict) else {}
+        _verified_has_summary = bool(_verified_stats or _verified_markets or _verified_lineup_root)
+        if _verified_has_summary:
+            with st.expander("Maç istihbaratı · doğrulanmış alanlardan özet", expanded=True):
+                _summary_cols = st.columns(4)
+                _summary_cols[0].metric("BSD ev sahibi olasılığı", f"{float(_verified_result['prob_home']):.1f}%" if isinstance(_verified_result, dict) and isinstance(_verified_result.get("prob_home"), (int, float)) else "—")
+                _summary_cols[1].metric("BSD beraberlik olasılığı", f"{float(_verified_result['prob_draw']):.1f}%" if isinstance(_verified_result, dict) and isinstance(_verified_result.get("prob_draw"), (int, float)) else "—")
+                _summary_cols[2].metric("BSD deplasman olasılığı", f"{float(_verified_result['prob_away']):.1f}%" if isinstance(_verified_result, dict) and isinstance(_verified_result.get("prob_away"), (int, float)) else "—")
+                _summary_cols[3].metric("Model güveni", str(_verified_model.get("confidence", "—")) if isinstance(_verified_model, dict) else "—")
+                if isinstance(_verified_xg, dict) and (_verified_xg.get("home") is not None or _verified_xg.get("away") is not None):
+                    st.caption(f"BSD beklenen gol: {selected_fixture.get('home_team', 'Ev sahibi')} {_verified_xg.get('home', '—')} – {_verified_xg.get('away', '—')} {selected_fixture.get('away_team', 'Deplasman')}")
+                _quick_stats = []
+                for _quick_label, _quick_key in (("xG", "xg"), ("Toplam şut", "total_shots"), ("İsabetli şut", "shots_on_target"), ("Topa sahip olma %", "ball_possession"), ("Korner", "corner_kicks")):
+                    _hv = _verified_home.get(_quick_key) if isinstance(_verified_home, dict) else None
+                    _av = _verified_away.get(_quick_key) if isinstance(_verified_away, dict) else None
+                    if isinstance(_hv, dict):
+                        _hv = _hv.get("actual", _hv.get("value", _hv.get("estimated")))
+                    if isinstance(_av, dict):
+                        _av = _av.get("actual", _av.get("value", _av.get("estimated")))
+                    if _hv is not None or _av is not None:
+                        _quick_stats.append({"İstatistik": _quick_label, selected_fixture.get("home_team", "Ev sahibi"): _hv, selected_fixture.get("away_team", "Deplasman"): _av})
+                if _quick_stats:
+                    st.dataframe(_quick_stats, use_container_width=True, hide_index=True)
+                if isinstance(_verified_lineup_root, dict):
+                    _formations = []
+                    for _side, _side_label in (("home", selected_fixture.get("home_team", "Ev sahibi")), ("away", selected_fixture.get("away_team", "Deplasman"))):
+                        _side_lineup = _verified_lineup_root.get(_side, {})
+                        if isinstance(_side_lineup, dict):
+                            _formations.append({"Takım": _side_label, "Diziliş": _side_lineup.get("formation", "—"), "Oyuncu": len(_side_lineup.get("players", [])) if isinstance(_side_lineup.get("players"), list) else 0, "Yedek": len(_side_lineup.get("substitutes", [])) if isinstance(_side_lineup.get("substitutes"), list) else 0})
+                    if _formations:
+                        st.dataframe(_formations, use_container_width=True, hide_index=True)
+                st.caption("Olasılıklar BSD tahmin kaynağına aittir; garanti veya bağımsız model çıktısı değildir.")
+
+
 if current_markets is not None and selected_fixture:
     with st.container(border=True):
         st.markdown("#### 03 · Maçın mevcut pazarları")
@@ -406,238 +642,6 @@ if current_markets is not None and selected_fixture:
             st.caption("Kaynak: BSD consensus. Her satır bir pazar + seçim + varsa çizgi/periyot kombinasyonudur.")
         else:
             st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
-        st.markdown("##### BSD maç analizi · arşiv")
-        _analysis_id = selected_fixture.get("id")
-        _analysis_path = backend.DATA_ROOT / "analysis" / "matches" / f"{_analysis_id}.json.gz"
-        _analysis_record = backend.read_gzip_json(_analysis_path) if _analysis_path.exists() else None
-        if not isinstance(_analysis_record, dict):
-            st.info("Bu maç için henüz BSD analiz arşivi yok. GitHub Actions içindeki 'BSD match analysis archive' iş akışı manuel çalıştırıldığında veriler burada görünür.")
-        else:
-            _sections = _analysis_record.get("sections", {})
-            _cols = st.columns(4)
-            _cols[0].metric("Veri türü", sum(1 for v in _sections.values() if isinstance(v, dict) and v.get("available")))
-            _cols[1].metric("İstatistik", "Var" if _sections.get("stats", {}).get("available") else "Yok")
-            _cols[2].metric("Kadro", "Var" if _sections.get("lineups", {}).get("available") else "Yok")
-            _cols[3].metric("BSD tahmini", "Var" if _sections.get("prediction", {}).get("available") else "Yok")
-            if _sections.get("stats", {}).get("available"):
-                _stats_payload = _sections["stats"].get("data") or {}
-                _stats_root = _stats_payload.get("stats", _stats_payload) if isinstance(_stats_payload, dict) else {}
-                _home_stats = _stats_root.get("home", {}) if isinstance(_stats_root, dict) else {}
-                _away_stats = _stats_root.get("away", {}) if isinstance(_stats_root, dict) else {}
-                def _stat_value(_side, _key):
-                    _value = _side.get(_key) if isinstance(_side, dict) else None
-                    return _value.get("actual", _value.get("value")) if isinstance(_value, dict) else _value
-                _stat_rows = []
-                for _label, _key in (("xG", "xg"), ("Topa sahip olma %", "ball_possession"), ("Toplam şut", "total_shots"), ("İsabetli şut", "shots_on_target"), ("Korner", "corner_kicks"), ("Büyük fırsat", "big_chances")):
-                    _home_value, _away_value = _stat_value(_home_stats, _key), _stat_value(_away_stats, _key)
-                    if _home_value is not None or _away_value is not None:
-                        _stat_rows.append({"İstatistik": _label, selected_fixture.get("home_team", "Ev sahibi"): _home_value, selected_fixture.get("away_team", "Deplasman"): _away_value})
-                with st.expander("Maç istatistikleri ve xG", expanded=True):
-                    if _stat_rows:
-                        st.dataframe(_stat_rows, use_container_width=True, hide_index=True)
-                    else:
-                        st.info("Bu maçta görüntülenebilir istatistik alanı bulunmuyor.")
-                    st.caption("BSD xg_estimated / estimated bayrakları xG'nin ölçülmüş mü tahmin edilmiş mi olduğunu belirtir.")
-            if _sections.get("lineups", {}).get("available"):
-                with st.expander("İlk 11 ve yedekler"):
-                    st.json(_sections["lineups"].get("data"))
-            if _sections.get("prediction", {}).get("available"):
-                with st.expander("BSD tahminleri"):
-                    st.json(_sections["prediction"].get("data"))
-                    st.caption("Bağımsız karşılaştırma kaynağıdır; bizim modellerimizin yerine geçmez.")
-            if _sections.get("details", {}).get("available"):
-                _details = _sections["details"].get("data") or {}
-                if isinstance(_details, dict) and isinstance(_details.get("event"), dict):
-                    _details = _details["event"]
-                _referee = _details.get("referee") or _details.get("referee_name") or "—"
-                _venue = _details.get("venue") or _details.get("venue_name") or "—"
-                _home_coach = _details.get("home_coach") or _details.get("home_manager") or "—"
-                _away_coach = _details.get("away_coach") or _details.get("away_manager") or "—"
-                with st.expander("Maç detayları · hakem, teknik direktör ve stat"):
-                    st.write({"Hakem": _referee, "Stat": _venue, "Ev sahibi teknik direktör": _home_coach, "Deplasman teknik direktör": _away_coach})
-                    st.json(_details)
-            if _sections.get("incidents", {}).get("available"):
-                with st.expander("Maç olayları"):
-                    st.json(_sections["incidents"].get("data"))
-            # Current team form/squad is only valid for a future fixture. Showing
-            # today's squad on an old match would leak information from after kickoff.
-            if selected_fixture.get("archive_type") != "historical":
-                _analysis_event = _analysis_record.get("event", {}) or {}
-                for _side, _side_label in (("home", "Ev sahibi"), ("away", "Deplasman")):
-                    _team_id = _analysis_event.get(f"{_side}_team_id")
-                    _team_obj = _analysis_event.get(f"{_side}_team") or _analysis_event.get(_side)
-                    if not _team_id and isinstance(_team_obj, dict):
-                        _team_id = _team_obj.get("id") or _team_obj.get("team_id")
-                    if not _team_id:
-                        continue
-                    _team_file = backend.DATA_ROOT / "analysis" / "teams" / f"{_team_id}.json.gz"
-                    _team_record = backend.read_gzip_json(_team_file) if _team_file.exists() else None
-                    if not isinstance(_team_record, dict):
-                        continue
-                    with st.expander(f"{_side_label} · son form ve kadro durumu", expanded=True):
-                        _team_sections = _team_record.get("sections", {})
-                        _form_section = _team_sections.get("form") or {}
-                        _form = _form_section.get("data") if isinstance(_form_section, dict) else None
-                        if isinstance(_form, dict):
-                            _overall = _form.get("overall", {}) if isinstance(_form.get("overall"), dict) else {}
-                            _home_form = _form.get("home", {}) if isinstance(_form.get("home"), dict) else {}
-                            _away_form = _form.get("away", {}) if isinstance(_form.get("away"), dict) else {}
-                            st.caption(
-                                f"Form dönemi: {_form.get('from_date', '—')} – {_form.get('to_date', '—')} "
-                                f"· {_overall.get('matches', 0)} maçlık genel örneklem"
-                            )
-                            _form_cols = st.columns(4)
-                            _form_cols[0].metric("Form dizisi", str(_overall.get("form") or "—"))
-                            _form_cols[1].metric("Galibiyet", str(_overall.get("won", "—")))
-                            _form_cols[2].metric("Beraberlik", str(_overall.get("drawn", "—")))
-                            _form_cols[3].metric("Mağlubiyet", str(_overall.get("lost", "—")))
-                            _overall_cols = st.columns(4)
-                            _overall_cols[0].metric("Attığı gol", str(_overall.get("goals_for", "—")))
-                            _overall_cols[1].metric("Yediği gol", str(_overall.get("goals_against", "—")))
-                            _overall_cols[2].metric("Maç başı puan", str(_overall.get("points_per_match", "—")))
-                            _overall_cols[3].metric("Örneklem", str(_overall.get("matches", "—")))
-                            _split_rows = []
-                            for _split_label, _split in (("Genel", _overall), ("İç saha", _home_form), ("Deplasman", _away_form)):
-                                if _split:
-                                    _split_rows.append({
-                                        "Bölüm": _split_label, "Maç": _split.get("matches", "—"),
-                                        "G": _split.get("won", "—"), "B": _split.get("drawn", "—"),
-                                        "M": _split.get("lost", "—"), "Attığı": _split.get("goals_for", "—"),
-                                        "Yediği": _split.get("goals_against", "—"),
-                                        "Puan/maç": _split.get("points_per_match", "—"),
-                                        "Form": _split.get("form", "—"),
-                                    })
-                            if _split_rows:
-                                st.dataframe(_split_rows, use_container_width=True, hide_index=True)
-                        elif _form_section.get("available") is False:
-                            st.caption("Takım formu uç noktası bu kayıt için veri döndürmedi.")
-                        _squad_section = _team_sections.get("squad") or {}
-                        _squad = _squad_section.get("data") if isinstance(_squad_section, dict) else None
-                        if isinstance(_squad, dict):
-                            _players = _squad.get("players", [])
-                            st.caption(f"Kadro kaydı: {_squad.get('count', len(_players))} oyuncu")
-                        elif isinstance(_squad, list):
-                            _players = _squad
-                        else:
-                            _players = []
-                        _status_map = {
-                            "injured": "Sakat", "injury": "Sakat", "doubtful": "Şüpheli",
-                            "suspended": "Cezalı", "unavailable": "Oynayamaz",
-                            "available": "Uygun", "fit": "Hazır",
-                        }
-                        _missing = [
-                            p for p in _players if isinstance(p, dict)
-                            and str(p.get("availability") or "").strip().lower() in _status_map
-                            and _status_map[str(p.get("availability") or "").strip().lower()] not in ("Uygun", "Hazır")
-                        ]
-                        if _missing:
-                            st.markdown("**Eksik / durumu belirsiz oyuncular**")
-                            st.dataframe([{
-                                "Oyuncu": p.get("name") or p.get("short_name") or "—",
-                                "Pozisyon": p.get("position") or "—",
-                                "Durum": _status_map.get(str(p.get("availability") or "").strip().lower(), p.get("availability")),
-                                "Neden": p.get("injury_type") or "—",
-                                "Tahmini dönüş": p.get("injury_expected_return") or "—",
-                                "Son oynadığı": p.get("last_played_at") or "—",
-                            } for p in _missing], use_container_width=True, hide_index=True)
-                        elif _squad is not None:
-                            st.caption("Kadro arşivinde sakat, cezalı veya şüpheli olarak işaretlenmiş oyuncu bulunmuyor.")
-                        else:
-                            st.caption("Kadro verisi bu takım için arşivlenmemiş.")
-            else:
-                st.caption("Geçmiş maçta güncel form ve kadro verisi gösterilmez; maç sonrasındaki bilgiler geçmiş analize sızdırılmaz.")
-            _history_dir = backend.DATA_ROOT / "analysis" / "odds_history" / str(_analysis_id)
-            _history_files = sorted(_history_dir.glob("*.json.gz")) if _history_dir.exists() else []
-            st.caption(f"Oran hareket arşivi: {len(_history_files)} zaman damgalı consensus kaydı · Son güncelleme: {_analysis_record.get('updated_at_utc', 'bilinmiyor')}")
-            if len(_history_files) >= 2:
-                _movement = {}
-                for _snapshot_file in _history_files:
-                    _snapshot = backend.read_gzip_json(_snapshot_file) or {}
-                    _snapshot_rows = _snapshot.get("data", []) if isinstance(_snapshot, dict) else []
-                    for _row in _snapshot_rows:
-                        if not isinstance(_row, dict):
-                            continue
-                        _market_key = (
-                            _row.get("market"), _row.get("period"), _row.get("line"), _row.get("outcome")
-                        )
-                        _price = _row.get("decimal_odds") or _row.get("current_decimal_odds") or _row.get("price")
-                        try:
-                            _price = float(_price)
-                        except (TypeError, ValueError):
-                            continue
-                        if _price <= 1:
-                            continue
-                        if _market_key not in _movement:
-                            _movement[_market_key] = {"first": _price, "last": _price, "observations": 0}
-                        _movement[_market_key]["last"] = _price
-                        _movement[_market_key]["observations"] += 1
-                _movement_rows = []
-                for _key, _value in _movement.items():
-                    if _value["observations"] < 2:
-                        continue
-                    _change = (_value["last"] / _value["first"] - 1) * 100
-                    _movement_rows.append({
-                        "Pazar": _key[0] or "—", "Periyot": _key[1] or "—",
-                        "Çizgi": _key[2] if _key[2] is not None else "—",
-                        "Seçim": _key[3] or "—", "İlk oran": round(_value["first"], 3),
-                        "Son oran": round(_value["last"], 3), "Değişim %": round(_change, 2),
-                        "Gözlem": _value["observations"],
-                    })
-                if _movement_rows:
-                    with st.expander("Consensus oran hareketleri"):
-                        st.dataframe(
-                            sorted(_movement_rows, key=lambda row: abs(row["Değişim %"]), reverse=True),
-                            use_container_width=True, hide_index=True,
-                        )
-                else:
-                    st.caption("Henüz aynı pazar/seçim için iki farklı zamanlı oran gözlemi yok.")
-
-        # Compact, schema-verified match intelligence summary.
-        if isinstance(_analysis_record, dict):
-            _verified_sections = _analysis_record.get("sections", {})
-            _verified_stats = (_verified_sections.get("stats") or {}).get("data") or {}
-            _verified_stats_root = _verified_stats.get("stats", _verified_stats) if isinstance(_verified_stats, dict) else {}
-            _verified_home = _verified_stats_root.get("home", {}) if isinstance(_verified_stats_root, dict) else {}
-            _verified_away = _verified_stats_root.get("away", {}) if isinstance(_verified_stats_root, dict) else {}
-            _verified_prediction = (_verified_sections.get("prediction") or {}).get("data") or {}
-            _verified_markets = _verified_prediction.get("markets", {}) if isinstance(_verified_prediction, dict) else {}
-            _verified_result = _verified_markets.get("match_result", {}) if isinstance(_verified_markets, dict) else {}
-            _verified_xg = _verified_markets.get("expected_goals", {}) if isinstance(_verified_markets, dict) else {}
-            _verified_model = _verified_prediction.get("model", {}) if isinstance(_verified_prediction, dict) else {}
-            _verified_lineups = (_verified_sections.get("lineups") or {}).get("data") or {}
-            _verified_lineup_root = _verified_lineups.get("lineups", {}) if isinstance(_verified_lineups, dict) else {}
-            _verified_has_summary = bool(_verified_stats or _verified_markets or _verified_lineup_root)
-            if _verified_has_summary:
-                with st.expander("Maç istihbaratı · doğrulanmış alanlardan özet", expanded=True):
-                    _summary_cols = st.columns(4)
-                    _summary_cols[0].metric("BSD ev sahibi olasılığı", f"{float(_verified_result['prob_home']):.1f}%" if isinstance(_verified_result, dict) and isinstance(_verified_result.get("prob_home"), (int, float)) else "—")
-                    _summary_cols[1].metric("BSD beraberlik olasılığı", f"{float(_verified_result['prob_draw']):.1f}%" if isinstance(_verified_result, dict) and isinstance(_verified_result.get("prob_draw"), (int, float)) else "—")
-                    _summary_cols[2].metric("BSD deplasman olasılığı", f"{float(_verified_result['prob_away']):.1f}%" if isinstance(_verified_result, dict) and isinstance(_verified_result.get("prob_away"), (int, float)) else "—")
-                    _summary_cols[3].metric("Model güveni", str(_verified_model.get("confidence", "—")) if isinstance(_verified_model, dict) else "—")
-                    if isinstance(_verified_xg, dict) and (_verified_xg.get("home") is not None or _verified_xg.get("away") is not None):
-                        st.caption(f"BSD beklenen gol: {selected_fixture.get('home_team', 'Ev sahibi')} {_verified_xg.get('home', '—')} – {_verified_xg.get('away', '—')} {selected_fixture.get('away_team', 'Deplasman')}")
-                    _quick_stats = []
-                    for _quick_label, _quick_key in (("xG", "xg"), ("Toplam şut", "total_shots"), ("İsabetli şut", "shots_on_target"), ("Topa sahip olma %", "ball_possession"), ("Korner", "corner_kicks")):
-                        _hv = _verified_home.get(_quick_key) if isinstance(_verified_home, dict) else None
-                        _av = _verified_away.get(_quick_key) if isinstance(_verified_away, dict) else None
-                        if isinstance(_hv, dict):
-                            _hv = _hv.get("actual", _hv.get("value", _hv.get("estimated")))
-                        if isinstance(_av, dict):
-                            _av = _av.get("actual", _av.get("value", _av.get("estimated")))
-                        if _hv is not None or _av is not None:
-                            _quick_stats.append({"İstatistik": _quick_label, selected_fixture.get("home_team", "Ev sahibi"): _hv, selected_fixture.get("away_team", "Deplasman"): _av})
-                    if _quick_stats:
-                        st.dataframe(_quick_stats, use_container_width=True, hide_index=True)
-                    if isinstance(_verified_lineup_root, dict):
-                        _formations = []
-                        for _side, _side_label in (("home", selected_fixture.get("home_team", "Ev sahibi")), ("away", selected_fixture.get("away_team", "Deplasman"))):
-                            _side_lineup = _verified_lineup_root.get(_side, {})
-                            if isinstance(_side_lineup, dict):
-                                _formations.append({"Takım": _side_label, "Diziliş": _side_lineup.get("formation", "—"), "Oyuncu": len(_side_lineup.get("players", [])) if isinstance(_side_lineup.get("players"), list) else 0, "Yedek": len(_side_lineup.get("substitutes", [])) if isinstance(_side_lineup.get("substitutes"), list) else 0})
-                        if _formations:
-                            st.dataframe(_formations, use_container_width=True, hide_index=True)
-                    st.caption("Olasılıklar BSD tahmin kaynağına aittir; garanti veya bağımsız model çıktısı değildir.")
-
         st.markdown("##### Tahmin skor")
         if current_markets:
             # Cache key must include actual odds and market identities, not only
