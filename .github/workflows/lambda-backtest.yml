@@ -2,6 +2,13 @@ name: Offline pre-match lambda backtest
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - "scripts/backtest_pre_match_lambda.py"
+      - "scripts/test_backtest_pre_match_lambda.py"
+      - ".github/workflows/lambda-backtest.yml"
+      - "app.py"
+      - "data/football/**"
 
 permissions:
   contents: read
