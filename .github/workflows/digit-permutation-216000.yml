@@ -27,6 +27,7 @@ jobs:
         env:
           BSD_API_DISABLED: "1"
         run: |
+          mkdir -p digit-permutation-results
           python -m py_compile app.py scripts/digit_permutation_match_216000.py
           python scripts/digit_permutation_match_216000.py | tee digit-permutation-results/run-output.json
       - name: Publish report
