@@ -1,0 +1,48 @@
+name: New score model - 200 match walk-forward test
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/score_model_200.py"
+      - ".github/workflows/score-model-200.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  score-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout archived data
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Compile isolated score model
+        run: python -m py_compile app.py scripts/backtest_prediction_score_families.py scripts/score_model_200.py
+      - name: Run 200-target offline walk-forward score model
+        env:
+          BACKTEST_MAX_TARGETS: "200"
+          BSD_API_KEY: ""
+        run: python scripts/score_model_200.py
+      - name: Publish report
+        if: always()
+        run: |
+          if [ -f score-model-results/summary.md ]; then
+            cat score-model-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Score model did not produce a report. See logs." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload score model results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: new-score-model-200-match-results
+          path: score-model-results/
+          if-no-files-found: warn
+          retention-days: 30
