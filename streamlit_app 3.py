@@ -445,9 +445,68 @@ if current_markets is not None and selected_fixture:
                 with st.expander("BSD tahminleri"):
                     st.json(_sections["prediction"].get("data"))
                     st.caption("Bağımsız karşılaştırma kaynağıdır; bizim modellerimizin yerine geçmez.")
+            if _sections.get("details", {}).get("available"):
+                _details = _sections["details"].get("data") or {}
+                if isinstance(_details, dict) and isinstance(_details.get("event"), dict):
+                    _details = _details["event"]
+                _referee = _details.get("referee") or _details.get("referee_name") or "—"
+                _venue = _details.get("venue") or _details.get("venue_name") or "—"
+                _home_coach = _details.get("home_coach") or _details.get("home_manager") or "—"
+                _away_coach = _details.get("away_coach") or _details.get("away_manager") or "—"
+                with st.expander("Maç detayları · hakem, teknik direktör ve stat"):
+                    st.write({"Hakem": _referee, "Stat": _venue, "Ev sahibi teknik direktör": _home_coach, "Deplasman teknik direktör": _away_coach})
+                    st.json(_details)
             if _sections.get("incidents", {}).get("available"):
                 with st.expander("Maç olayları"):
                     st.json(_sections["incidents"].get("data"))
+            # Current team form/squad is only valid for a future fixture. Showing
+            # today's squad on an old match would leak information from after kickoff.
+            if selected_fixture.get("archive_type") != "historical":
+                _analysis_event = _analysis_record.get("event", {}) or {}
+                for _side, _side_label in (("home", "Ev sahibi"), ("away", "Deplasman")):
+                    _team_id = _analysis_event.get(f"{_side}_team_id")
+                    _team_obj = _analysis_event.get(f"{_side}_team") or _analysis_event.get(_side)
+                    if not _team_id and isinstance(_team_obj, dict):
+                        _team_id = _team_obj.get("id") or _team_obj.get("team_id")
+                    if not _team_id:
+                        continue
+                    _team_file = backend.DATA_ROOT / "analysis" / "teams" / f"{_team_id}.json.gz"
+                    _team_record = backend.read_gzip_json(_team_file) if _team_file.exists() else None
+                    if not isinstance(_team_record, dict):
+                        continue
+                    with st.expander(f"{_side_label} · son form ve kadro durumu"):
+                        _team_sections = _team_record.get("sections", {})
+                        _form = (_team_sections.get("form") or {}).get("data")
+                        if isinstance(_form, dict):
+                            _overall = _form.get("overall", {})
+                            st.write(
+                                f"Son form: {_overall.get('form', '—')} · "
+                                f"{_overall.get('won', 0)}G / {_overall.get('drawn', 0)}B / "
+                                f"{_overall.get('lost', 0)}M · {_overall.get('matches', 0)} maç"
+                            )
+                            st.json(_form)
+                        _squad = (_team_sections.get("squad") or {}).get("data")
+                        if isinstance(_squad, dict):
+                            _players = _squad.get("players", _squad.get("results", []))
+                        elif isinstance(_squad, list):
+                            _players = _squad
+                        else:
+                            _players = []
+                        _missing = [
+                            p for p in _players if isinstance(p, dict)
+                            and str(p.get("availability") or "").lower() in ("injured", "doubtful", "suspended")
+                        ]
+                        if _missing:
+                            st.dataframe([{
+                                "Oyuncu": p.get("name") or p.get("player_name") or "—",
+                                "Durum": p.get("availability"),
+                                "Sakatlık / neden": p.get("injury_type") or "—",
+                                "Tahmini dönüş": p.get("injury_expected_return") or "—",
+                            } for p in _missing], use_container_width=True, hide_index=True)
+                        elif _squad is not None:
+                            st.caption("Arşivlenen kadroda eksik olarak işaretlenmiş oyuncu yok.")
+            else:
+                st.caption("Geçmiş maçta güncel form ve kadro verisi gösterilmez; maç sonrasındaki bilgiler geçmiş analize sızdırılmaz.")
             _history_dir = backend.DATA_ROOT / "analysis" / "odds_history" / str(_analysis_id)
             _history_files = list(_history_dir.glob("*.json.gz")) if _history_dir.exists() else []
             st.caption(f"Oran hareket arşivi: {len(_history_files)} zaman damgalı consensus kaydı · Son güncelleme: {_analysis_record.get('updated_at_utc', 'bilinmiyor')}")
