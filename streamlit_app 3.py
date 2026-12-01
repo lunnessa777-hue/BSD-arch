@@ -415,17 +415,17 @@ if selected_fixture:
                 _home_value, _away_value = _stat_value(_home_stats, _key), _stat_value(_away_stats, _key)
                 if _home_value is not None or _away_value is not None:
                     _stat_rows.append({"İstatistik": _label, selected_fixture.get("home_team", "Ev sahibi"): _home_value, selected_fixture.get("away_team", "Deplasman"): _away_value})
-            with st.expander("Maç istatistikleri ve xG", expanded=True):
+            with st.expander("Ayrıntılı maç istatistikleri ve xG"):
                 if _stat_rows:
                     st.dataframe(_stat_rows, use_container_width=True, hide_index=True)
                 else:
                     st.info("Bu maçta görüntülenebilir istatistik alanı bulunmuyor.")
                 st.caption("BSD xg_estimated / estimated bayrakları xG'nin ölçülmüş mü tahmin edilmiş mi olduğunu belirtir.")
         if _sections.get("lineups", {}).get("available"):
-            with st.expander("İlk 11 ve yedekler"):
+            with st.expander("Ham kadro verisi · ilk 11 ve yedekler"):
                 st.json(_sections["lineups"].get("data"))
         if _sections.get("prediction", {}).get("available"):
-            with st.expander("BSD tahminleri"):
+            with st.expander("Ham BSD tahmin verisi"):
                 st.json(_sections["prediction"].get("data"))
                 st.caption("Bağımsız karşılaştırma kaynağıdır; bizim modellerimizin yerine geçmez.")
         if _sections.get("details", {}).get("available"):
@@ -440,7 +440,7 @@ if selected_fixture:
                 st.write({"Hakem": _referee, "Stat": _venue, "Ev sahibi teknik direktör": _home_coach, "Deplasman teknik direktör": _away_coach})
                 st.json(_details)
         if _sections.get("incidents", {}).get("available"):
-            with st.expander("Maç olayları"):
+            with st.expander("Maç olayları · ham veri"):
                 st.json(_sections["incidents"].get("data"))
         # Current team form/squad is only valid for a future fixture. Showing
         # today's squad on an old match would leak information from after kickoff.
