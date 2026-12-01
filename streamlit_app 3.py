@@ -407,20 +407,71 @@ if selected_fixture:
             _stats_root = _stats_payload.get("stats", _stats_payload) if isinstance(_stats_payload, dict) else {}
             _home_stats = _stats_root.get("home", {}) if isinstance(_stats_root, dict) else {}
             _away_stats = _stats_root.get("away", {}) if isinstance(_stats_root, dict) else {}
-            def _stat_value(_side, _key):
+
+            def _stat_detail(_side, _key):
                 _value = _side.get(_key) if isinstance(_side, dict) else None
-                return _value.get("actual", _value.get("value")) if isinstance(_value, dict) else _value
-            _stat_rows = []
-            for _label, _key in (("xG", "xg"), ("Topa sahip olma %", "ball_possession"), ("Toplam şut", "total_shots"), ("İsabetli şut", "shots_on_target"), ("Korner", "corner_kicks"), ("Büyük fırsat", "big_chances")):
-                _home_value, _away_value = _stat_value(_home_stats, _key), _stat_value(_away_stats, _key)
-                if _home_value is not None or _away_value is not None:
-                    _stat_rows.append({"İstatistik": _label, selected_fixture.get("home_team", "Ev sahibi"): _home_value, selected_fixture.get("away_team", "Deplasman"): _away_value})
-            with st.expander("Ayrıntılı maç istatistikleri ve xG"):
-                if _stat_rows:
-                    st.dataframe(_stat_rows, use_container_width=True, hide_index=True)
+                if isinstance(_value, dict):
+                    _actual = _value.get("actual", _value.get("value"))
+                    if _actual is not None:
+                        return _actual, "Gerçekleşen"
+                    _estimated = _value.get("estimated")
+                    if _estimated is not None:
+                        return _estimated, "Tahmini"
+                    return None, "—"
+                return _value, "Gerçekleşen" if _value is not None else "—"
+
+            _home_name = selected_fixture.get("home_team", "Ev sahibi")
+            _away_name = selected_fixture.get("away_team", "Deplasman")
+            _xg_home, _xg_home_source = _stat_detail(_home_stats, "xg")
+            _xg_away, _xg_away_source = _stat_detail(_away_stats, "xg")
+            _xg_estimated_flag = bool(_stats_payload.get("xg_estimated")) if isinstance(_stats_payload, dict) else False
+
+            with st.expander("Maç istatistikleri ve xG karşılaştırması", expanded=True):
+                if _xg_home is not None or _xg_away is not None:
+                    _xg_cols = st.columns(2)
+                    _xg_cols[0].metric(f"{_home_name} · xG", str(_xg_home if _xg_home is not None else "—"))
+                    _xg_cols[1].metric(f"{_away_name} · xG", str(_xg_away if _xg_away is not None else "—"))
+                    _xg_sources = sorted({_xg_home_source, _xg_away_source} - {"—"})
+                    if _xg_estimated_flag or "Tahmini" in _xg_sources:
+                        st.caption("xG değerlerinden en az biri tahminidir; kaynak bunu gerçekleşen xG olarak işaretlemiyor.")
+                    else:
+                        st.caption("xG, arşiv kaynağındaki gerçekleşen değer alanından alındı.")
                 else:
-                    st.info("Bu maçta görüntülenebilir istatistik alanı bulunmuyor.")
-                st.caption("BSD xg_estimated / estimated bayrakları xG'nin ölçülmüş mü tahmin edilmiş mi olduğunu belirtir.")
+                    st.info("Bu maç için xG değeri arşivlenmemiş.")
+
+                _count_rows = []
+                for _label, _key in (
+                    ("Toplam şut", "total_shots"),
+                    ("İsabetli şut", "shots_on_target"),
+                    ("Korner", "corner_kicks"),
+                    ("Faul", "fouls"),
+                    ("Ofsayt", "offsides"),
+                ):
+                    _hv, _ = _stat_detail(_home_stats, _key)
+                    _av, _ = _stat_detail(_away_stats, _key)
+                    if _hv is not None or _av is not None:
+                        _count_rows.append({
+                            "İstatistik": _label,
+                            _home_name: _hv if isinstance(_hv, (int, float)) else None,
+                            _away_name: _av if isinstance(_av, (int, float)) else None,
+                        })
+                if _count_rows:
+                    st.markdown("**Şut ve maç içi aksiyonlar**")
+                    st.bar_chart(
+                        __import__("pandas").DataFrame(_count_rows).set_index("İstatistik"),
+                        use_container_width=True,
+                    )
+
+                _pos_home, _ = _stat_detail(_home_stats, "ball_possession")
+                _pos_away, _ = _stat_detail(_away_stats, "ball_possession")
+                if _pos_home is not None or _pos_away is not None:
+                    _pos_cols = st.columns(2)
+                    _pos_cols[0].metric(f"{_home_name} · topa sahip olma", f"{_pos_home}%")
+                    _pos_cols[1].metric(f"{_away_name} · topa sahip olma", f"{_pos_away}%")
+                if not _count_rows and _xg_home is None and _xg_away is None:
+                    st.info("Karşılaştırılabilir istatistik alanı bulunmuyor.")
+                with st.expander("Ham istatistik verisini görüntüle"):
+                    st.json(_stats_payload)
         if _sections.get("lineups", {}).get("available"):
             with st.expander("Ham kadro verisi · ilk 11 ve yedekler"):
                 st.json(_sections["lineups"].get("data"))
@@ -664,20 +715,6 @@ if selected_fixture:
                 _summary_cols[1].metric("BSD beraberlik olasılığı", f"{float(_verified_result['prob_draw']):.1f}%" if isinstance(_verified_result, dict) and isinstance(_verified_result.get("prob_draw"), (int, float)) else "—")
                 _summary_cols[2].metric("BSD deplasman olasılığı", f"{float(_verified_result['prob_away']):.1f}%" if isinstance(_verified_result, dict) and isinstance(_verified_result.get("prob_away"), (int, float)) else "—")
                 _summary_cols[3].metric("Model güveni", str(_verified_model.get("confidence", "—")) if isinstance(_verified_model, dict) else "—")
-                if isinstance(_verified_xg, dict) and (_verified_xg.get("home") is not None or _verified_xg.get("away") is not None):
-                    st.caption(f"BSD beklenen gol: {selected_fixture.get('home_team', 'Ev sahibi')} {_verified_xg.get('home', '—')} – {_verified_xg.get('away', '—')} {selected_fixture.get('away_team', 'Deplasman')}")
-                _quick_stats = []
-                for _quick_label, _quick_key in (("xG", "xg"), ("Toplam şut", "total_shots"), ("İsabetli şut", "shots_on_target"), ("Topa sahip olma %", "ball_possession"), ("Korner", "corner_kicks")):
-                    _hv = _verified_home.get(_quick_key) if isinstance(_verified_home, dict) else None
-                    _av = _verified_away.get(_quick_key) if isinstance(_verified_away, dict) else None
-                    if isinstance(_hv, dict):
-                        _hv = _hv.get("actual", _hv.get("value", _hv.get("estimated")))
-                    if isinstance(_av, dict):
-                        _av = _av.get("actual", _av.get("value", _av.get("estimated")))
-                    if _hv is not None or _av is not None:
-                        _quick_stats.append({"İstatistik": _quick_label, selected_fixture.get("home_team", "Ev sahibi"): _hv, selected_fixture.get("away_team", "Deplasman"): _av})
-                if _quick_stats:
-                    st.dataframe(_quick_stats, use_container_width=True, hide_index=True)
                 if isinstance(_verified_lineup_root, dict):
                     _formations = []
                     for _side, _side_label in (("home", selected_fixture.get("home_team", "Ev sahibi")), ("away", selected_fixture.get("away_team", "Deplasman"))):
