@@ -472,7 +472,7 @@ if selected_fixture:
                     value = item.get("minute")
                     try:
                         import re as _re
-                        found = _re.search(r"\\d+", str(value))
+                        found = _re.search(r"\d+", str(value))
                         return int(found.group()) if found else 999
                     except Exception:
                         return 999
