@@ -373,7 +373,7 @@ def historical_index() -> tuple[dict, dict]:
 
 
 def pre_match_expected_goals(home_team: str, away_team: str, fixture_date: Any, last_n: int = 5) -> dict:
-    """Estimate pre-match goal rates from the latest prior home/away results only."""
+    """Estimate goal rates from each team's latest prior matches, regardless of venue."""
     from datetime import datetime
 
     def _parse_dt(value):
@@ -440,16 +440,33 @@ def pre_match_expected_goals(home_team: str, away_team: str, fixture_date: Any, 
         except (TypeError, ValueError):
             continue
         match_home, match_away = event_sides(event)
-        row = {
+        common = {
             "event_id": event_id, "date": event_date,
             "home_team": match_home, "away_team": match_away,
             "home_score": scored_home, "away_score": scored_away,
             "_sort": match_cmp,
         }
+        # Each selected team's sample is its own latest matches, home or away.
         if norm_name(match_home) == home_key:
-            prior_home.append(row)
-        if norm_name(match_away) == away_key:
-            prior_away.append(row)
+            prior_home.append({
+                **common, "venue": "İç saha",
+                "team_goals": scored_home, "opponent_goals": scored_away,
+            })
+        elif norm_name(match_away) == home_key:
+            prior_home.append({
+                **common, "venue": "Deplasman",
+                "team_goals": scored_away, "opponent_goals": scored_home,
+            })
+        if norm_name(match_home) == away_key:
+            prior_away.append({
+                **common, "venue": "İç saha",
+                "team_goals": scored_home, "opponent_goals": scored_away,
+            })
+        elif norm_name(match_away) == away_key:
+            prior_away.append({
+                **common, "venue": "Deplasman",
+                "team_goals": scored_away, "opponent_goals": scored_home,
+            })
 
     prior_home.sort(key=lambda row: row["_sort"], reverse=True)
     prior_away.sort(key=lambda row: row["_sort"], reverse=True)
@@ -463,10 +480,10 @@ def pre_match_expected_goals(home_team: str, away_team: str, fixture_date: Any, 
             "home_matches": public(home_matches), "away_matches": public(away_matches),
         }
 
-    home_scored_avg = sum(row["home_score"] for row in home_matches) / len(home_matches)
-    home_conceded_avg = sum(row["away_score"] for row in home_matches) / len(home_matches)
-    away_scored_avg = sum(row["away_score"] for row in away_matches) / len(away_matches)
-    away_conceded_avg = sum(row["home_score"] for row in away_matches) / len(away_matches)
+    home_scored_avg = sum(row["team_goals"] for row in home_matches) / len(home_matches)
+    home_conceded_avg = sum(row["opponent_goals"] for row in home_matches) / len(home_matches)
+    away_scored_avg = sum(row["team_goals"] for row in away_matches) / len(away_matches)
+    away_conceded_avg = sum(row["opponent_goals"] for row in away_matches) / len(away_matches)
     return {
         "home_lambda": (home_scored_avg + away_conceded_avg) / 2,
         "away_lambda": (away_scored_avg + home_conceded_avg) / 2,
