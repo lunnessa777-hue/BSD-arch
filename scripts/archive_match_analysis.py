@@ -209,6 +209,51 @@ def section_due(section, now, ttl_hours):
         return True
 
 
+def candidate_missing_count(event, existing, now):
+    """Count only due sections that apply to this fixture's current state.
+
+    Finished matches need stats/incidents; upcoming matches need lineups,
+    predictions and consensus odds. Unsupported endpoints are not treated as
+    missing, so completed fixtures are not selected forever.
+    """
+    sections = existing.get("sections", {}) if isinstance(existing, dict) else {}
+    missing = int(section_due(sections.get("details"), now, 24))
+    missing += int(section_due(sections.get("availability"), now, 12))
+
+    availability_section = sections.get("availability")
+    availability_data = (
+        availability_section.get("data", {})
+        if isinstance(availability_section, dict) else {}
+    )
+    available = (
+        availability_data.get("available", {})
+        if isinstance(availability_data, dict) else {}
+    )
+    if not isinstance(available, dict):
+        available = {}
+
+    kickoff = kickoff_of(event)
+    finished = status_of(event) in FINISHED or (
+        kickoff is not None
+        and now - kickoff > timedelta(hours=3)
+        and event.get("home_score") is not None
+        and event.get("away_score") is not None
+    )
+
+    if finished:
+        applicable = (("stats", 24), ("incidents", 24))
+    else:
+        lineup_ttl = 6
+        if kickoff and kickoff - now <= timedelta(hours=24):
+            lineup_ttl = 2
+        applicable = (("lineups", lineup_ttl), ("prediction", 12), ("odds", 4))
+
+    for name, ttl in applicable:
+        if available.get(name):
+            missing += int(section_due(sections.get(name), now, ttl))
+    return missing
+
+
 def section_record(data, available=True, error=None):
     return {
         "retrieved_at_utc": iso_now(),
@@ -239,8 +284,7 @@ def collect(args):
         if event_id is None or status_of(event) in {"cancelled", "canceled", "postponed", "abandoned"}:
             continue
         existing = read_gzip(matches_dir / f"{event_id}.json.gz") or {}
-        sections = existing.get("sections", {})
-        missing = sum(name not in sections for name in ("availability", "stats", "lineups", "prediction", "odds"))
+        missing = candidate_missing_count(event, existing, now)
         kickoff = kickoff_of(event)
         distance = abs((kickoff - now).total_seconds()) if kickoff else 10**12
         candidates.append((-missing, distance, event, existing))
