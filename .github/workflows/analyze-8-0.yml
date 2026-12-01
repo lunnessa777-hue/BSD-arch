@@ -1,0 +1,49 @@
+name: Fenerbahce 8-0 odds similarity study
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/analyze_8_0_similarity.py"
+      - ".github/workflows/analyze-8-0.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fenerbahce-8-0-similarity
+  cancel-in-progress: false
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out archived repository data
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install local application dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Compile the offline analysis
+        run: python -m py_compile scripts/analyze_8_0_similarity.py
+
+      - name: Run odds-only historical comparison
+        env:
+          BSD_API_DISABLED: "1"
+          BSD_ARCHIVE_DIR: data/football
+        run: python scripts/analyze_8_0_similarity.py --target-event-id 216000
+
+      - name: Upload the report and full rankings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fenerbahce-8-0-similarity-report
+          path: analysis-results/fenerbahce-8-0/
+          if-no-files-found: warn
+          retention-days: 30
