@@ -209,7 +209,11 @@ def main():
         writer.writeheader()
         writer.writerows(predictions)
 
-    summary["archive_event_snapshots_merged"] = len(events)
+    summary["unique_archive_events_after_merge"] = len(events)
+    home_model = summary["home"]["lambda"]
+    away_model = summary["away"]["lambda"]
+    home_base = summary["home"]["team_home_scoring_baseline"]
+    away_base = summary["away"]["team_away_scoring_baseline"]
     summary["data_root"] = str(data_root)
     (out / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
