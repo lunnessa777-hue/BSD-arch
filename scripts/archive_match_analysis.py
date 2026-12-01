@@ -284,16 +284,27 @@ def collect(args):
             record.setdefault("sections", {})
             record["event"] = event
 
+            details_section = fetch_section(
+                record, event_id, "details", f"events/{event_id}/", ttl=24,
+            )
+            details_data = details_section.get("data") if details_section else {}
+            if isinstance(details_data, dict):
+                details_event = details_data.get("event") if isinstance(details_data.get("event"), dict) else details_data
+                analysis_event = {**event, **details_event}
+            else:
+                analysis_event = event
+            record["event"] = analysis_event
+
             availability_section = fetch_section(
                 record, event_id, "availability",
                 f"events/{event_id}/availability/", ttl=args.availability_ttl_hours,
             )
             availability_data = availability_section.get("data") if availability_section else {}
             available = availability_data.get("available", {}) if isinstance(availability_data, dict) else {}
-            kickoff = kickoff_of(event)
-            finished = status_of(event) in FINISHED or (
+            kickoff = kickoff_of(analysis_event)
+            finished = status_of(analysis_event) in FINISHED or (
                 kickoff is not None and now - kickoff > timedelta(hours=3)
-                and event.get("home_score") is not None and event.get("away_score") is not None
+                and analysis_event.get("home_score") is not None and analysis_event.get("away_score") is not None
             )
 
             if available.get("stats") and finished:
@@ -339,7 +350,7 @@ def collect(args):
 
             # Form and squad availability are cached once per team, not once per fixture.
             for side in ("home", "away"):
-                team_id = team_id_of(event, side)
+                team_id = team_id_of(analysis_event, side)
                 if team_id in (None, ""):
                     continue
                 team_path = teams_dir / f"{team_id}.json.gz"
