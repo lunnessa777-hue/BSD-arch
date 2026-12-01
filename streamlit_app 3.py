@@ -508,8 +508,50 @@ if current_markets is not None and selected_fixture:
             else:
                 st.caption("Geçmiş maçta güncel form ve kadro verisi gösterilmez; maç sonrasındaki bilgiler geçmiş analize sızdırılmaz.")
             _history_dir = backend.DATA_ROOT / "analysis" / "odds_history" / str(_analysis_id)
-            _history_files = list(_history_dir.glob("*.json.gz")) if _history_dir.exists() else []
+            _history_files = sorted(_history_dir.glob("*.json.gz")) if _history_dir.exists() else []
             st.caption(f"Oran hareket arşivi: {len(_history_files)} zaman damgalı consensus kaydı · Son güncelleme: {_analysis_record.get('updated_at_utc', 'bilinmiyor')}")
+            if len(_history_files) >= 2:
+                _movement = {}
+                for _snapshot_file in _history_files:
+                    _snapshot = backend.read_gzip_json(_snapshot_file) or {}
+                    _snapshot_rows = _snapshot.get("data", []) if isinstance(_snapshot, dict) else []
+                    for _row in _snapshot_rows:
+                        if not isinstance(_row, dict):
+                            continue
+                        _market_key = (
+                            _row.get("market"), _row.get("period"), _row.get("line"), _row.get("outcome")
+                        )
+                        _price = _row.get("decimal_odds") or _row.get("current_decimal_odds") or _row.get("price")
+                        try:
+                            _price = float(_price)
+                        except (TypeError, ValueError):
+                            continue
+                        if _price <= 1:
+                            continue
+                        if _market_key not in _movement:
+                            _movement[_market_key] = {"first": _price, "last": _price, "observations": 0}
+                        _movement[_market_key]["last"] = _price
+                        _movement[_market_key]["observations"] += 1
+                _movement_rows = []
+                for _key, _value in _movement.items():
+                    if _value["observations"] < 2:
+                        continue
+                    _change = (_value["last"] / _value["first"] - 1) * 100
+                    _movement_rows.append({
+                        "Pazar": _key[0] or "—", "Periyot": _key[1] or "—",
+                        "Çizgi": _key[2] if _key[2] is not None else "—",
+                        "Seçim": _key[3] or "—", "İlk oran": round(_value["first"], 3),
+                        "Son oran": round(_value["last"], 3), "Değişim %": round(_change, 2),
+                        "Gözlem": _value["observations"],
+                    })
+                if _movement_rows:
+                    with st.expander("Consensus oran hareketleri"):
+                        st.dataframe(
+                            sorted(_movement_rows, key=lambda row: abs(row["Değişim %"]), reverse=True),
+                            use_container_width=True, hide_index=True,
+                        )
+                else:
+                    st.caption("Henüz aynı pazar/seçim için iki farklı zamanlı oran gözlemi yok.")
 
         st.markdown("##### Tahmin skor")
         if current_markets:
