@@ -563,9 +563,9 @@ if current_markets is not None and selected_fixture:
                 "family_js_penalty": "Family JS uzaklığına eksik aile (%10) ve pazar seçimi (%5) kapsama cezası.",
             }
             st.caption(
-                "Dört formülün her biri, tolerans filtresini geçen adaylar arasından kendi sıralamasına göre en yakın iki geçmiş maçı gösterir. "
-                "Bir maçın aday olabilmesi için ortak pazar seçimlerinin en az %50’sinde oran farkı ±%1,75 içinde olmalıdır. "
-                "Gösterilen skorlar bu koşulu sağlayan geçmiş maçların gerçekleşmiş sonuçlarıdır; formülün doğrudan hesapladığı skor değildir."
+                "Dört formülün her biri kendi sıralamasına göre en yakın iki geçmiş maçı gösterir. "
+                "Geçmiş skorlar sıralamaya dahil edilmez; yalnızca benzer maçın gerçekleşmiş sonucudur. "
+                "Tahmin skor hücresinde skorun gösterilmesi için ortak seçimlerin en az %50’si ±%1,75 toleransında olmalıdır."
             )
             _market_fingerprint = tuple(sorted(
                 (str(identity), str(_odds_decimal(item.get("price"))))
@@ -593,12 +593,8 @@ if current_markets is not None and selected_fixture:
                 st.session_state["prediction_cache"] = _results_by_method
                 st.session_state["prediction_cache_key"] = _predict_key
             _results_by_method = st.session_state.get("prediction_cache") or {}
-            # Score distribution uses only raw-relative candidates passing the same tolerance gate.
-            _all_matches = [
-                candidate for candidate in (_results_by_method.get("raw_relative") or [])
-                if candidate["common"] > 0
-                and candidate["within"] / candidate["common"] >= PREDICTION_TOLERANCE_MIN_MATCH_RATIO
-            ]
+            # Preserve the original score-distribution model: use all raw-relative ranked candidates.
+            _all_matches = _results_by_method.get("raw_relative") or []
 
             def _goal_text(value):
                 try:
@@ -608,11 +604,7 @@ if current_markets is not None and selected_fixture:
 
             _comparison_rows = []
             for _method, _label in _prediction_methods.items():
-                _method_matches = [
-                    candidate for candidate in (_results_by_method.get(_method) or [])
-                    if candidate["common"] > 0
-                    and candidate["within"] / candidate["common"] >= PREDICTION_TOLERANCE_MIN_MATCH_RATIO
-                ][:2]
+                _method_matches = (_results_by_method.get(_method) or [])[:2]
                 for _rank, _candidate in enumerate(_method_matches, start=1):
                     _entry = _candidate["entry"]
                     if _method == "raw_relative":
@@ -629,7 +621,12 @@ if current_markets is not None and selected_fixture:
                     _comparison_rows.append({
                         "Formül": _label,
                         "Sıra": _rank,
-                        "Tahmin skor": f"{_goal_text(_entry.get('home_score'))}–{_goal_text(_entry.get('away_score'))}",
+                        "Tahmin skor": (
+                            f"{_goal_text(_entry.get('home_score'))}–{_goal_text(_entry.get('away_score'))}"
+                            if _candidate["common"] > 0
+                            and _candidate["within"] / _candidate["common"] >= PREDICTION_TOLERANCE_MIN_MATCH_RATIO
+                            else "Tolerans dışı"
+                        ),
                         "Formül uzaklığı": _formula_distance,
                         "Eşleşme %": f"{_candidate['pct']:.1f}%",
                         "Pazar kapsama %": f"{_candidate['coverage']:.1f}%",
@@ -641,16 +638,14 @@ if current_markets is not None and selected_fixture:
                     })
             if not _comparison_rows:
                 st.info(
-                    "Dört formülde de yeterli ortak pazarı olan ve ortak seçimlerinin en az "
-                    f"%{PREDICTION_TOLERANCE_MIN_MATCH_RATIO * 100:.0f}’si ±%{PREDICTION_TOLERANCE * 100:.2f} toleransını sağlayan "
-                    "geçmiş maç bulunamadı. Bu durumda tahmin skoru gösterilmez."
+                    "Dört formülde de yeterli ortak pazarı olan, skoru bilinen geçmiş maç bulunamadı."
                 )
             else:
                 st.dataframe(_comparison_rows, use_container_width=True, hide_index=True)
                 st.caption(
                     "Formül uzaklığı sütununda düşük değer daha iyi sıralama uyumunu ifade eder; "
                     "raw_relative ve Family Relative yüzde fark, JS sütunları uzaklık skorudur. "
-                    f"Tabloya yalnızca ortak seçimlerinin en az %{PREDICTION_TOLERANCE_MIN_MATCH_RATIO * 100:.0f}’si ±%{PREDICTION_TOLERANCE * 100:.2f} içinde kalan adaylar alınır. "
+                    f"Tahmin skorunun gösterilmesi için ortak seçimlerin en az %{PREDICTION_TOLERANCE_MIN_MATCH_RATIO * 100:.0f}’si ±%{PREDICTION_TOLERANCE * 100:.2f} içinde olmalıdır. "
                     + " ".join(f"{label}: {description}" for key, label in _prediction_methods.items()
                                for description in [_method_descriptions[key]])
                 )
@@ -756,12 +751,12 @@ if current_markets is not None and selected_fixture:
                     else:
                         st.info(
                             f"{_window_start.isoformat()} – {(_target_date - _timedelta(days=1)).isoformat()} "
-                            f"aralığında ortak pazar, skor ve ±%{PREDICTION_TOLERANCE * 100:.2f} tolerans koşullarını sağlayan geçmiş maç bulunamadı."
+                            "aralığında ortak pazar ve skor koşullarını sağlayan geçmiş maç bulunamadı."
                         )
 
                 st.caption(
                     "Sıralama, ortak pazarlardaki ortalama göreli oran farkının en küçüğüne göre yapılır; "
-                    f"skor dağılımına yalnızca ortak seçimlerinin en az %{PREDICTION_TOLERANCE_MIN_MATCH_RATIO * 100:.0f}’si ±%{PREDICTION_TOLERANCE * 100:.2f} içinde kalan maçlar alınır. "
+                    "tolerans yüzdesi yalnızca ek eşleşme göstergesidir. "
                     f"Oranlar {len(current_markets)} pazar kimliğinde, 0.001 hassasiyetinde karşılaştırılır. "
                     f"%{PREDICTION_TOLERANCE * 100:.2f} tolerans içindeki pazar sayısı ayrıca gösterilir. "
                     "Yalnızca referans maçın başlama saatinden önce oynanmış, pazarların en az yarısını paylaşan "
