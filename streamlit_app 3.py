@@ -329,6 +329,9 @@ def _predict_scores(current_markets, exclude_event_id=None, target_date=None):
         return parsed.astimezone(timezone.utc)
 
     cutoff = _parse_dt(target_date)
+    # Fail closed: without a valid kickoff, historical ordering cannot be guaranteed.
+    if cutoff is None:
+        return []
     history, _stats = backend.historical_market_index()
 
     reference = {}
@@ -516,7 +519,7 @@ if current_markets is not None and selected_fixture:
                 for _idx, (_col, _cand) in enumerate(zip(_score_cols, _top_matches), start=1):
                     _entry = _cand["entry"]
                     _col.metric(
-                        f"Tahmin skor {_idx}" + (" (en yüksek %)" if _idx == 1 else ""),
+                        f"Tahmin skor {_idx}" + (" (en yakın oran profili)" if _idx == 1 else ""),
                         f"{_goal_text(_entry.get('home_score'))}–{_goal_text(_entry.get('away_score'))}",
                     )
                 st.dataframe(
