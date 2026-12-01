@@ -474,37 +474,76 @@ if current_markets is not None and selected_fixture:
                     _team_record = backend.read_gzip_json(_team_file) if _team_file.exists() else None
                     if not isinstance(_team_record, dict):
                         continue
-                    with st.expander(f"{_side_label} · son form ve kadro durumu"):
+                    with st.expander(f"{_side_label} · son form ve kadro durumu", expanded=True):
                         _team_sections = _team_record.get("sections", {})
-                        _form = (_team_sections.get("form") or {}).get("data")
+                        _form_section = _team_sections.get("form") or {}
+                        _form = _form_section.get("data") if isinstance(_form_section, dict) else None
                         if isinstance(_form, dict):
-                            _overall = _form.get("overall", {})
-                            st.write(
-                                f"Son form: {_overall.get('form', '—')} · "
-                                f"{_overall.get('won', 0)}G / {_overall.get('drawn', 0)}B / "
-                                f"{_overall.get('lost', 0)}M · {_overall.get('matches', 0)} maç"
+                            _overall = _form.get("overall", {}) if isinstance(_form.get("overall"), dict) else {}
+                            _home_form = _form.get("home", {}) if isinstance(_form.get("home"), dict) else {}
+                            _away_form = _form.get("away", {}) if isinstance(_form.get("away"), dict) else {}
+                            st.caption(
+                                f"Form dönemi: {_form.get('from_date', '—')} – {_form.get('to_date', '—')} "
+                                f"· {_overall.get('matches', 0)} maçlık genel örneklem"
                             )
-                            st.json(_form)
-                        _squad = (_team_sections.get("squad") or {}).get("data")
+                            _form_cols = st.columns(4)
+                            _form_cols[0].metric("Form dizisi", str(_overall.get("form") or "—"))
+                            _form_cols[1].metric("Galibiyet", str(_overall.get("won", "—")))
+                            _form_cols[2].metric("Beraberlik", str(_overall.get("drawn", "—")))
+                            _form_cols[3].metric("Mağlubiyet", str(_overall.get("lost", "—")))
+                            _overall_cols = st.columns(4)
+                            _overall_cols[0].metric("Attığı gol", str(_overall.get("goals_for", "—")))
+                            _overall_cols[1].metric("Yediği gol", str(_overall.get("goals_against", "—")))
+                            _overall_cols[2].metric("Maç başı puan", str(_overall.get("points_per_match", "—")))
+                            _overall_cols[3].metric("Örneklem", str(_overall.get("matches", "—")))
+                            _split_rows = []
+                            for _split_label, _split in (("Genel", _overall), ("İç saha", _home_form), ("Deplasman", _away_form)):
+                                if _split:
+                                    _split_rows.append({
+                                        "Bölüm": _split_label, "Maç": _split.get("matches", "—"),
+                                        "G": _split.get("won", "—"), "B": _split.get("drawn", "—"),
+                                        "M": _split.get("lost", "—"), "Attığı": _split.get("goals_for", "—"),
+                                        "Yediği": _split.get("goals_against", "—"),
+                                        "Puan/maç": _split.get("points_per_match", "—"),
+                                        "Form": _split.get("form", "—"),
+                                    })
+                            if _split_rows:
+                                st.dataframe(_split_rows, use_container_width=True, hide_index=True)
+                        elif _form_section.get("available") is False:
+                            st.caption("Takım formu uç noktası bu kayıt için veri döndürmedi.")
+                        _squad_section = _team_sections.get("squad") or {}
+                        _squad = _squad_section.get("data") if isinstance(_squad_section, dict) else None
                         if isinstance(_squad, dict):
-                            _players = _squad.get("players", _squad.get("results", []))
+                            _players = _squad.get("players", [])
+                            st.caption(f"Kadro kaydı: {_squad.get('count', len(_players))} oyuncu")
                         elif isinstance(_squad, list):
                             _players = _squad
                         else:
                             _players = []
+                        _status_map = {
+                            "injured": "Sakat", "injury": "Sakat", "doubtful": "Şüpheli",
+                            "suspended": "Cezalı", "unavailable": "Oynayamaz",
+                            "available": "Uygun", "fit": "Hazır",
+                        }
                         _missing = [
                             p for p in _players if isinstance(p, dict)
-                            and str(p.get("availability") or "").lower() in ("injured", "doubtful", "suspended")
+                            and str(p.get("availability") or "").strip().lower() in _status_map
+                            and _status_map[str(p.get("availability") or "").strip().lower()] not in ("Uygun", "Hazır")
                         ]
                         if _missing:
+                            st.markdown("**Eksik / durumu belirsiz oyuncular**")
                             st.dataframe([{
-                                "Oyuncu": p.get("name") or p.get("player_name") or "—",
-                                "Durum": p.get("availability"),
-                                "Sakatlık / neden": p.get("injury_type") or "—",
+                                "Oyuncu": p.get("name") or p.get("short_name") or "—",
+                                "Pozisyon": p.get("position") or "—",
+                                "Durum": _status_map.get(str(p.get("availability") or "").strip().lower(), p.get("availability")),
+                                "Neden": p.get("injury_type") or "—",
                                 "Tahmini dönüş": p.get("injury_expected_return") or "—",
+                                "Son oynadığı": p.get("last_played_at") or "—",
                             } for p in _missing], use_container_width=True, hide_index=True)
                         elif _squad is not None:
-                            st.caption("Arşivlenen kadroda eksik olarak işaretlenmiş oyuncu yok.")
+                            st.caption("Kadro arşivinde sakat, cezalı veya şüpheli olarak işaretlenmiş oyuncu bulunmuyor.")
+                        else:
+                            st.caption("Kadro verisi bu takım için arşivlenmemiş.")
             else:
                 st.caption("Geçmiş maçta güncel form ve kadro verisi gösterilmez; maç sonrasındaki bilgiler geçmiş analize sızdırılmaz.")
             _history_dir = backend.DATA_ROOT / "analysis" / "odds_history" / str(_analysis_id)
