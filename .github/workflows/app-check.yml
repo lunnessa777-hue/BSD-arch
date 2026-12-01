@@ -53,6 +53,24 @@ jobs:
           assert module["section_due"](None, now, 12)
           assert not module["section_due"]({"retrieved_at_utc": now.isoformat()}, now, 12)
           assert module["section_due"]({"retrieved_at_utc": (now - timedelta(hours=13)).isoformat()}, now, 12)
+
+          fresh = {"retrieved_at_utc": now.isoformat(), "available": True}
+          finished = {"status": "finished", "home_score": 2, "away_score": 1}
+          finished_record = {"sections": {
+              "details": fresh,
+              "availability": {"retrieved_at_utc": now.isoformat(), "data": {"available": {"stats": True, "incidents": False}}},
+              "stats": fresh,
+          }}
+          assert module["candidate_missing_count"](finished, finished_record, now) == 0
+
+          upcoming = {"status": "scheduled", "date": (now + timedelta(hours=5)).isoformat()}
+          upcoming_record = {"sections": {
+              "details": fresh,
+              "availability": {"retrieved_at_utc": now.isoformat(), "data": {"available": {"lineups": True, "prediction": True, "odds": True}}},
+              "lineups": fresh,
+              "prediction": fresh,
+          }}
+          assert module["candidate_missing_count"](upcoming, upcoming_record, now) == 1
           print("Analysis archive helper checks passed; no API requests made.")
           PY
       - name: Verify frontend files
