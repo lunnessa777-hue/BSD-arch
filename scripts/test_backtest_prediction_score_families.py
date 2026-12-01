@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from backtest_prediction_score_families import (
-    compare_candidate, js_distance, market_family, rank_candidates,
+    compare_candidate, js_distance, market_family, rank_candidates, paired_bootstrap_comparisons,
 )
 
 
@@ -75,10 +75,23 @@ def test_coverage_and_tolerance_metrics_are_reported():
     assert "match_pct_0068" in row and "match_pct_0070" in row
     assert row["family_js_distance"] >= 0
 
+def test_paired_bootstrap_is_deterministic_and_paired():
+    rows = []
+    for i in range(20):
+        base = {"hit_top3": int(i % 4 == 0), "hit_top5": int(i % 2 == 0), "top1_error": 3.0}
+        better = {"hit_top3": int(i % 3 == 0), "hit_top5": int(i % 2 == 0), "top1_error": 2.0}
+        rows.append({"methods": {"raw_relative": base, "family_js": better}})
+    first = paired_bootstrap_comparisons(rows, samples=300, seed=7)
+    second = paired_bootstrap_comparisons(rows, samples=300, seed=7)
+    assert first == second
+    assert first["family_js"]["top1_goal_error_improvement"]["mean_difference"] == 1.0
+    assert first["family_js"]["top1_goal_error_improvement"]["ci95_low"] == 1.0
+
 
 if __name__ == "__main__":
     test_js_distance_properties()
     test_family_parsing()
     test_rank_is_independent_of_candidate_score()
     test_coverage_and_tolerance_metrics_are_reported()
+    test_paired_bootstrap_is_deterministic_and_paired()
     print("Multi-league Tahmin Skor backtest tests passed.")
