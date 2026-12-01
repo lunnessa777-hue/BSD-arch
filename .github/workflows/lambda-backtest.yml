@@ -18,6 +18,8 @@ on:
       - "scripts/test_backtest_lambda_calibration_league.py"
       - "scripts/bootstrap_lambda_calibration_league.py"
       - "scripts/test_bootstrap_lambda_calibration_league.py"
+      - "scripts/analyze_prediction_tolerance.py"
+      - "scripts/test_analyze_prediction_tolerance.py"
       - ".github/workflows/lambda-backtest.yml"
       - "app.py"
       - "data/football/**"
@@ -65,10 +67,16 @@ jobs:
         run: python scripts/test_bootstrap_lambda_calibration_league.py
       - name: Bootstrap global vs league calibration uncertainty (offline only)
         run: python scripts/bootstrap_lambda_calibration_league.py
+      - name: Test prediction-score tolerance audit (offline only)
+        run: python scripts/test_analyze_prediction_tolerance.py
+      - name: Analyze prediction-score tolerance (offline only)
+        run: python scripts/analyze_prediction_tolerance.py
       - name: Upload lambda backtest report
         uses: actions/upload-artifact@v4
         with:
           name: lambda-backtest-report
-          path: reports/lambda_backtest/
+          path: |
+            reports/lambda_backtest/
+            reports/prediction_tolerance/
           if-no-files-found: error
           retention-days: 30
