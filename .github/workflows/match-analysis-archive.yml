@@ -1,0 +1,59 @@
+name: BSD match analysis archive (manual, free-plan safe)
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_events:
+        description: "Maximum archived matches to enrich in this run"
+        required: true
+        default: "40"
+        type: string
+      max_requests:
+        description: "Hard request cap for this run; also respects BSD remaining-quota reserve"
+        required: true
+        default: "400"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bsd-archive
+  cancel-in-progress: false
+
+jobs:
+  collect-analysis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install collector dependency
+        run: python -m pip install requests
+      - name: Collect free BSD match-analysis data
+        env:
+          BSD_API_KEY: \${{ secrets.BSD_API_KEY }}
+          MAX_EVENTS: \${{ inputs.max_events }}
+          MAX_REQUESTS: \${{ inputs.max_requests }}
+        run: |
+          python scripts/archive_match_analysis.py \
+            --max-events "$MAX_EVENTS" \
+            --max-requests "$MAX_REQUESTS" \
+            --reserve-remaining 1000
+      - name: Commit analysis archive
+        if: always()
+        run: |
+          if [[ -n "$(git status --porcelain data/football/analysis/)" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/football/analysis/
+            git commit -m "Archive BSD match analysis data"
+            git pull --rebase origin "$GITHUB_REF_NAME"
+            git push
+          else
+            echo "No analysis archive changes to commit."
+          fi
