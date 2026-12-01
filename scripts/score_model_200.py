@@ -11,11 +11,14 @@ import csv
 import json
 import math
 import os
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
 os.environ["BACKTEST_MAX_TARGETS"] = "200"
 os.environ["BSD_API_KEY"] = ""
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import app as backend
 from backtest_prediction_score_families import (
