@@ -576,7 +576,7 @@ if current_markets is not None and selected_fixture:
                 PREDICTION_MIN_COVERAGE,
                 str(selected_fixture.get("date") or ""),
                 tuple(_prediction_methods),
-                "all-four-formulas-top-two+strict-pre-match-v1",
+                "all-four-formulas-top-two+rank-weighted-score-top10+strict-pre-match-v2",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 _results_by_method = {}
@@ -600,9 +600,41 @@ if current_markets is not None and selected_fixture:
                 except (TypeError, ValueError):
                     return "?"
 
+            # Formula-specific score output is a post-ranking summary:
+            # use the ten closest analogues, weighted by reciprocal rank.
+            # Historical scores never affect candidate ranking.
+            _formula_score_outputs = {}
+            for _method in _prediction_methods:
+                _nearest = (_results_by_method.get(_method) or [])[:10]
+                _weighted_home = _weighted_away = _weight_total = 0.0
+                for _position, _analogue in enumerate(_nearest, start=1):
+                    _historical = _analogue.get("entry") or {}
+                    try:
+                        _home_goals = float(_historical["home_score"])
+                        _away_goals = float(_historical["away_score"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    _weight = 1.0 / _position
+                    _weighted_home += _home_goals * _weight
+                    _weighted_away += _away_goals * _weight
+                    _weight_total += _weight
+                if _weight_total:
+                    _home_expectation = _weighted_home / _weight_total
+                    _away_expectation = _weighted_away / _weight_total
+                    _formula_score_outputs[_method] = {
+                        "expectation": f"{_home_expectation:.2f}–{_away_expectation:.2f}",
+                        "rounded": f"{int(_home_expectation + 0.5)}–{int(_away_expectation + 0.5)}",
+                        "sample": len(_nearest),
+                    }
+                else:
+                    _formula_score_outputs[_method] = {
+                        "expectation": "—", "rounded": "—", "sample": 0
+                    }
+
             _comparison_rows = []
             for _method, _label in _prediction_methods.items():
                 _method_matches = (_results_by_method.get(_method) or [])[:2]
+                _score_output = _formula_score_outputs.get(_method, {})
                 for _rank, _candidate in enumerate(_method_matches, start=1):
                     _entry = _candidate["entry"]
                     if _method == "raw_relative":
@@ -619,7 +651,9 @@ if current_markets is not None and selected_fixture:
                     _comparison_rows.append({
                         "Formül": _label,
                         "Sıra": _rank,
-                        "Tahmin skor": f"{_goal_text(_entry.get('home_score'))}–{_goal_text(_entry.get('away_score'))}",
+                        "Geçmiş maçın gerçek skoru": f"{_goal_text(_entry.get('home_score'))}–{_goal_text(_entry.get('away_score'))}",
+                        "Formülün gol beklentisi": _score_output.get("expectation", "—"),
+                        "Formülün yuvarlanmış skoru": _score_output.get("rounded", "—"),
                         "Formül uzaklığı": _formula_distance,
                         "Eşleşme %": f"{_candidate['pct']:.1f}%",
                         "Pazar kapsama %": f"{_candidate['coverage']:.1f}%",
@@ -637,6 +671,10 @@ if current_markets is not None and selected_fixture:
                     "Formül uzaklığı sütununda düşük değer daha iyi sıralama uyumunu ifade eder; "
                     "raw_relative ve Family Relative yüzde fark, JS sütunları uzaklık skorudur. "
                     "Tolerans oran eşleşmesini ölçer, adayların sıralamasını değiştirmez. "
+                    "Formülün gol beklentisi, o formülün en yakın 10 geçmiş maçının gerçek gollerinden "
+                    "sıra ağırlıklı ortalama ile hesaplanır (1/sıra); yuvarlanmış skor bu iki ortalamanın "
+                    "en yakın tam sayıya yuvarlanmış hâlidir. Bu, doğrudan formülün bulduğu bir skor değil, "
+                    "oran benzerliği sıralamasından türetilen ayrı bir özet tahmindir. "
                     + " ".join(f"{label}: {description}" for key, label in _prediction_methods.items()
                                for description in [_method_descriptions[key]])
                 )
