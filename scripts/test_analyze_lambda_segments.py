@@ -1,5 +1,5 @@
 """Synthetic tests for league/time segmentation."""
-from scripts.analyze_lambda_segments import analyze
+import sys\nsys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))\nfrom scripts.analyze_lambda_segments import analyze
 
 def main():
     rows=[]
