@@ -289,7 +289,7 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.03     # 0.03% relative odds difference (two-sided; exact odds included)
+PREDICTION_TOLERANCE = 0.02189  # 2.189% relative odds difference (two-sided; exact odds included)
 PREDICTION_TOLERANCE_MIN_MATCH_RATIO = 0.50  # At least half of shared selections must pass tolerance
 PREDICTION_MIN_COVERAGE = 0.5    # a candidate must share at least half of the reference markets
 PREDICTION_TOLERANCE_MIN_ODDS = 1.11
@@ -566,7 +566,7 @@ if current_markets is not None and selected_fixture:
             st.caption(
                 "Dört formülün her biri kendi sıralamasına göre en yakın iki geçmiş maçı gösterir. "
                 "Geçmiş skorlar sıralamaya dahil edilmez; yalnızca benzer maçın gerçekleşmiş sonucudur. "
-                "Tahmin skor hücresinde skorun gösterilmesi için ortak seçimlerin en az %50’si ±%1,75 toleransında olmalıdır."
+                "Tahmin skor hücresinde skorun gösterilmesi için ortak seçimlerin en az %50’si ±%2,189 toleransında olmalıdır."
             )
             _market_fingerprint = tuple(sorted(
                 (str(identity), str(_odds_decimal(item.get("price"))))
