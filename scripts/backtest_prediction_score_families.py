@@ -10,6 +10,7 @@ import csv
 import json
 import math
 import os
+import random
 from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -277,6 +278,46 @@ def aggregate_metrics(rows):
     return out
 
 
+def paired_bootstrap_comparisons(rows, samples=3000, seed=20261201):
+    """Paired target-level bootstrap: positive values favor the challenger."""
+    if not rows:
+        return {}
+    rng = random.Random(seed)
+    baseline = "raw_relative"
+    comparisons = {}
+    metrics = {
+        "hit_top3": lambda result: float(result["hit_top3"]),
+        "hit_top5": lambda result: float(result["hit_top5"]),
+        # Positive means lower top-1 goal error than the current method.
+        "top1_goal_error_improvement": lambda result: -float(result["top1_error"]),
+    }
+    for method in METHODS:
+        if method == baseline:
+            continue
+        comparisons[method] = {}
+        for metric, getter in metrics.items():
+            paired = []
+            for row in rows:
+                if baseline not in row["methods"] or method not in row["methods"]:
+                    continue
+                paired.append(getter(row["methods"][method]) - getter(row["methods"][baseline]))
+            if not paired:
+                comparisons[method][metric] = {"mean_difference": None, "ci95_low": None, "ci95_high": None}
+                continue
+            boot = []
+            n = len(paired)
+            for _ in range(samples):
+                boot.append(sum(paired[rng.randrange(n)] for _ in range(n)) / n)
+            boot.sort()
+            comparisons[method][metric] = {
+                "n": n,
+                "mean_difference": round(sum(paired) / n, 6),
+                "ci95_low": round(boot[int(0.025 * (samples - 1))], 6),
+                "ci95_high": round(boot[int(0.975 * (samples - 1))], 6),
+            }
+    return comparisons
+
+
 def aggregate_display_metrics(candidate_records, target_ids):
     """Average the exact fields shown in Tahmin Skor for top-1 and top-2 analogues."""
     selected = [r for r in candidate_records if r["target_event_id"] in target_ids and r["rank"] <= 2]
@@ -366,6 +407,7 @@ def main():
         "ranking_methods": list(METHODS),
         "train_metrics": aggregate_metrics(train),
         "holdout_metrics": aggregate_metrics(test),
+        "paired_bootstrap_vs_raw_relative": paired_bootstrap_comparisons(test),
         "holdout_league_metrics": {
             league: aggregate_metrics(rows) for league, rows in sorted(league_test.items())
             if len(rows) >= 10
@@ -407,6 +449,16 @@ def main():
             f"{hm.get(method+'_hit_top5_pct',0):.2f}% | {hm.get(method+'_hit_top10_pct',0):.2f}% | "
             f"{hm.get(method+'_top1_goal_error',0):.4f} | {hm.get(method+'_best_error_top3',0):.4f} |"
         )
+    lines += ["", "## Mevcut formüle karşı eşleştirilmiş bootstrap (%95 GA)", "",
+              "Pozitif fark, ilgili yöntemin mevcut raw_relative yönteminden daha iyi olduğunu gösterir. Skor isabetinde oran puanı; gol hatasında daha düşük hata esas alınır.", "",
+              "| Formül | İlk 3 isabet farkı | İlk 5 isabet farkı | İlk aday gol hatası iyileşmesi |",
+              "|---|---:|---:|---:|"]
+    for method, metrics in summary["paired_bootstrap_vs_raw_relative"].items():
+        def ci_text(item):
+            if item.get("mean_difference") is None:
+                return "—"
+            return f"{item['mean_difference']:+.4f} [{item['ci95_low']:+.4f}, {item['ci95_high']:+.4f}]"
+        lines.append(f"| {method} | {ci_text(metrics['hit_top3'])} | {ci_text(metrics['hit_top5'])} | {ci_text(metrics['top1_goal_error_improvement'])} |")
     lines += ["", "## Tahmin Skor tablosundaki alanlar — holdout ilk iki analog ortalaması", "",
               "| Formül | Eşleşme % (0.68) | Düzeltilmiş % (0.68) | Eşleşme % (0.70) | Düzeltilmiş % (0.70) | Pazar kapsama % | Aile kapsama % | Ort. göreli fark | Ort. mutlak oran farkı |",
               "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
