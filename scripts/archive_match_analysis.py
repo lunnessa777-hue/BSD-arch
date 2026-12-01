@@ -348,30 +348,33 @@ def collect(args):
                         failures.append({"event_id": event_id, "endpoint": "odds", "error": str(exc)})
                         write_gzip(matches_dir / f"{event_id}.json.gz", record)
 
-            # Form and squad availability are cached once per team, not once per fixture.
-            for side in ("home", "away"):
-                team_id = team_id_of(analysis_event, side)
-                if team_id in (None, ""):
-                    continue
-                team_path = teams_dir / f"{team_id}.json.gz"
-                team_record = read_gzip(team_path) or {"team_id": team_id, "sections": {}}
-                for name, endpoint, params in (
-                    ("form", f"teams/{team_id}/form/", {"last": 10}),
-                    ("squad", f"teams/{team_id}/squad/", {"played_within_days": 90}),
-                ):
-                    if not section_due(team_record["sections"].get(name), now, args.team_ttl_hours):
+            # Team form and squad availability are current snapshots, so only
+            # collect them for a future fixture; never attach today's data to old matches.
+            if not finished:
+                # Form and squad availability are cached once per team, not once per fixture.
+                for side in ("home", "away"):
+                    team_id = team_id_of(analysis_event, side)
+                    if team_id in (None, ""):
                         continue
-                    try:
-                        payload = client.get(endpoint, params)
-                        team_record["sections"][name] = section_record(payload, payload not in (None, {}, []))
-                    except BudgetStop:
-                        raise
-                    except Exception as exc:
-                        team_record["sections"][name] = section_record(None, False, str(exc))
-                        failures.append({"team_id": team_id, "endpoint": name, "error": str(exc)})
-                    count(f"team_{name}")
-                    team_record["updated_at_utc"] = iso_now()
-                    write_gzip(team_path, team_record)
+                    team_path = teams_dir / f"{team_id}.json.gz"
+                    team_record = read_gzip(team_path) or {"team_id": team_id, "sections": {}}
+                    for name, endpoint, params in (
+                        ("form", f"teams/{team_id}/form/", {"last": 10}),
+                        ("squad", f"teams/{team_id}/squad/", {"played_within_days": 90}),
+                    ):
+                        if not section_due(team_record["sections"].get(name), now, args.team_ttl_hours):
+                            continue
+                        try:
+                            payload = client.get(endpoint, params)
+                            team_record["sections"][name] = section_record(payload, payload not in (None, {}, []))
+                        except BudgetStop:
+                            raise
+                        except Exception as exc:
+                            team_record["sections"][name] = section_record(None, False, str(exc))
+                            failures.append({"team_id": team_id, "endpoint": name, "error": str(exc)})
+                        count(f"team_{name}")
+                        team_record["updated_at_utc"] = iso_now()
+                        write_gzip(team_path, team_record)
 
             record["updated_at_utc"] = iso_now()
             write_gzip(matches_dir / f"{event_id}.json.gz", record)
