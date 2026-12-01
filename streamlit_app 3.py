@@ -424,6 +424,24 @@ if selected_fixture:
         if _sections.get("lineups", {}).get("available"):
             with st.expander("Ham kadro verisi · ilk 11 ve yedekler"):
                 st.json(_sections["lineups"].get("data"))
+            _lineup_data = _sections["lineups"].get("data") or {}
+            _unavailable = _lineup_data.get("unavailable_players", {}) if isinstance(_lineup_data, dict) else {}
+            _unavailable_rows = []
+            if isinstance(_unavailable, dict):
+                for _side, _side_label in (("home", selected_fixture.get("home_team", "Ev sahibi")), ("away", selected_fixture.get("away_team", "Deplasman"))):
+                    _side_unavailable = _unavailable.get(_side, [])
+                    if isinstance(_side_unavailable, list):
+                        for _player in _side_unavailable:
+                            if isinstance(_player, dict):
+                                _unavailable_rows.append({
+                                    "Takım": _side_label,
+                                    "Oyuncu": _player.get("name") or _player.get("short_name") or "—",
+                                    "Durum": _player.get("status") or "—",
+                                    "Neden": _player.get("reason") or "—",
+                                })
+            if _unavailable_rows:
+                with st.expander("Maç kadrosunda bildirilen eksikler", expanded=True):
+                    st.dataframe(_unavailable_rows, use_container_width=True, hide_index=True)
         if _sections.get("prediction", {}).get("available"):
             with st.expander("Ham BSD tahmin verisi"):
                 st.json(_sections["prediction"].get("data"))
