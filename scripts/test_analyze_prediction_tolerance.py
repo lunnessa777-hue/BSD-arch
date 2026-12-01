@@ -42,7 +42,7 @@ def test_continuous_distance_separates_inside_tolerance():
     rows = build_candidate_rows(history, ref, "target", target)
     assert rank_continuous(rows)[0]["event_id"] == "near"
     # Both are within 0.68%; the continuous distance still distinguishes them.
-    ranked = rank_at_tolerance(rows, 0.0068, len(ref))
+    ranked = rank_at_tolerance(rows, 0.0068, len(ref), continuous_tiebreak=True)
     assert ranked[0]["event_id"] == "near"
 
 if __name__ == "__main__":
