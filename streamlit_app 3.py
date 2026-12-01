@@ -289,7 +289,7 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.02     # 0.020% relative odds difference (two-sided; exact odds included)
+PREDICTION_TOLERANCE = 0.02     # %2 göreli oran farkı
 PREDICTION_TOLERANCE_MIN_MATCH_RATIO = 0.50  # At least half of shared selections must pass tolerance
 PREDICTION_MIN_COVERAGE = 0.5    # a candidate must share at least half of the reference markets
 PREDICTION_TOLERANCE_MIN_ODDS = 1.11
@@ -566,7 +566,8 @@ if current_markets is not None and selected_fixture:
             st.caption(
                 "Dört formülün her biri kendi sıralamasına göre en yakın iki geçmiş maçı gösterir. "
                 "Geçmiş skorlar sıralamaya dahil edilmez; yalnızca benzer maçın gerçekleşmiş sonucudur. "
-                "Tahmin skor hücresinde skorun gösterilmesi için ortak seçimlerin en az %50’si ±%1,75 toleransında olmalıdır."
+                f"Tahmin skor hücresinde skorun gösterilmesi için ortak seçimlerin en az "
+                f"%{PREDICTION_TOLERANCE_MIN_MATCH_RATIO*100:.0f}’si ±%{PREDICTION_TOLERANCE*100:.2f} toleransında olmalıdır."
             )
             _market_fingerprint = tuple(sorted(
                 (str(identity), str(_odds_decimal(item.get("price"))))
@@ -690,6 +691,8 @@ if current_markets is not None and selected_fixture:
                         candidate for candidate in _all_matches
                         if (_candidate_date := _calendar_date(candidate["entry"].get("date"))) is not None
                         and _window_start <= _candidate_date < _target_date
+                        and candidate["common"] > 0
+                        and candidate["within"] / candidate["common"] >= PREDICTION_TOLERANCE_MIN_MATCH_RATIO
                     ]
                     _nearest_sample = _window_matches[:_sample_k]
                 else:
