@@ -277,6 +277,24 @@ def aggregate_metrics(rows):
     return out
 
 
+def aggregate_display_metrics(candidate_records, target_ids):
+    """Average the exact fields shown in Tahmin Skor for top-1 and top-2 analogues."""
+    selected = [r for r in candidate_records if r["target_event_id"] in target_ids and r["rank"] <= 2]
+    output = {}
+    fields = (
+        "match_pct_0068", "adjusted_pct_0068", "match_pct_0070", "adjusted_pct_0070",
+        "coverage_pct", "family_coverage_pct", "mean_relative_error",
+        "mean_absolute_odds_difference",
+    )
+    for method in METHODS:
+        method_rows = [r for r in selected if r["method"] == method]
+        output[method] = {"candidate_rows": len(method_rows)}
+        for field in fields:
+            values = [float(r[field]) for r in method_rows if r.get(field) is not None]
+            output[method][field] = round(sum(values) / len(values), 5) if values else None
+    return output
+
+
 def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     history, archive_stats = backend.historical_market_index()
@@ -330,8 +348,10 @@ def main():
     for row in test:
         league_test[row["league"]].append(row)
 
+    holdout_target_ids = {str(r["target_event_id"]) for r in test}
     summary = {
         "archive": archive_stats,
+        "holdout_display_metrics_top_two": aggregate_display_metrics(candidate_records, holdout_target_ids),
         "indexed_history_entries": len(history),
         "scored_entries_with_opening_odds": len(prepared),
         "sampled_targets": len(targets),
@@ -386,6 +406,20 @@ def main():
             f"| {method} | {hm.get(method+'_hit_top1_pct',0):.2f}% | {hm.get(method+'_hit_top3_pct',0):.2f}% | "
             f"{hm.get(method+'_hit_top5_pct',0):.2f}% | {hm.get(method+'_hit_top10_pct',0):.2f}% | "
             f"{hm.get(method+'_top1_goal_error',0):.4f} | {hm.get(method+'_best_error_top3',0):.4f} |"
+        )
+    lines += ["", "## Tahmin Skor tablosundaki alanlar — holdout ilk iki analog ortalaması", "",
+              "| Formül | Eşleşme % (0.68) | Düzeltilmiş % (0.68) | Eşleşme % (0.70) | Düzeltilmiş % (0.70) | Pazar kapsama % | Aile kapsama % | Ort. göreli fark | Ort. mutlak oran farkı |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for method in METHODS:
+        m = summary["holdout_display_metrics_top_two"][method]
+        def fmt(key, pct=False):
+            value = m.get(key)
+            return "—" if value is None else (f"{value:.2f}%" if pct else f"{value:.5f}")
+        lines.append(
+            f"| {method} | {fmt('match_pct_0068', True)} | {fmt('adjusted_pct_0068', True)} | "
+            f"{fmt('match_pct_0070', True)} | {fmt('adjusted_pct_0070', True)} | "
+            f"{fmt('coverage_pct', True)} | {fmt('family_coverage_pct', True)} | "
+            f"{fmt('mean_relative_error')} | {fmt('mean_absolute_odds_difference')} |"
         )
     lines += ["", "## Lig bazında holdout", "",
               "| Lig | Maç | Raw rel. ilk 3 | Family rel. ilk 3 | Family JS ilk 3 | JS + kapsama cezası ilk 3 |",
