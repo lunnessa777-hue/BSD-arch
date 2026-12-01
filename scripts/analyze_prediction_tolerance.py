@@ -11,7 +11,9 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
+import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as backend
 
 TARGET_DATE = "2026-11-30"
