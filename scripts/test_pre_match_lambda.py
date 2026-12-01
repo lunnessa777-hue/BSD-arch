@@ -49,7 +49,7 @@ def main() -> None:
             }
             write_events(root / "2026-11" / "events.json.gz", alpha_events + beta_events + [
                 duplicate_summary,
-                {"id": "same-day", "event_date": "2026-12-01T10:00:00+00:00",
+                {"id": "same-day", "event_date": "2026-12-01T13:00:00+00:00",
                  "status": "finished", "home_team": "Alpha FC", "away_team": "Same Day",
                  "home_score": 9, "away_score": 0},
                 {"id": "future", "event_date": "2026-12-02T10:00:00+00:00",
