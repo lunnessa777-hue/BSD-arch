@@ -289,7 +289,7 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.0015     # 0.70% relative odds difference (two-sided; exact odds included)
+PREDICTION_TOLERANCE = 0.0088     # 0.70% relative odds difference (two-sided; exact odds included)
 PREDICTION_MIN_COVERAGE = 0.5    # a candidate must share at least half of the reference markets
 PREDICTION_TOLERANCE_MIN_ODDS = 1.11
 
