@@ -151,15 +151,44 @@ def build_candidate_rows(history: list[dict], reference: dict[str, Decimal], tar
 
 
 def run_analysis() -> dict:
-    fixtures = backend.find_archived_fixtures(HOME_TEAM, AWAY_TEAM)
-    targets = [x for x in fixtures if str(x.get("date") or "").startswith(TARGET_DATE)]
+    targets = []
+    home_key = backend.norm_name(HOME_TEAM)
+    away_key = backend.norm_name(AWAY_TEAM)
+    for event_file in sorted(backend.DATA_ROOT.rglob("events.json.gz")):
+        if event_file.parent.name == "upcoming":
+            continue
+        events = backend.read_gzip_json(event_file)
+        if not isinstance(events, list):
+            continue
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            kickoff_value = backend.get_value(event, "event_date", "date", "kickoff_at")
+            if not str(kickoff_value or "").startswith(TARGET_DATE):
+                continue
+            home, away = backend.event_sides(event)
+            home_norm, away_norm = backend.norm_name(home), backend.norm_name(away)
+            if home_key not in home_norm or away_key not in away_norm:
+                continue
+            event_id = backend.get_value(event, "id", "event_id")
+            if event_id is None:
+                continue
+            odds_path = event_file.parent / "odds" / f"{event_id}.json.gz"
+            if not odds_path.exists():
+                continue
+            targets.append({
+                "id": event_id, "home_team": home, "away_team": away,
+                "date": kickoff_value, "league": backend.event_league_name(event),
+                "archive_type": "historical", "odds_path": odds_path,
+            })
     if not targets:
-        raise RuntimeError(f"Target fixture not found in archive: {HOME_TEAM} - {AWAY_TEAM} {TARGET_DATE}")
+        raise RuntimeError(f"Target fixture not found in archive by date/team substring: {HOME_TEAM} - {AWAY_TEAM} {TARGET_DATE}")
     target = targets[0]
     target_kickoff = parse_dt(target.get("date"))
     if target_kickoff is None:
         raise RuntimeError(f"Target kickoff is not parseable: {target.get('date')}")
-    markets = backend.get_archived_market_odds(target["id"], target.get("archive_type", "historical"))
+    odds_rows = backend.read_gzip_json(target["odds_path"])
+    markets = backend._consensus_rows(odds_rows, "opening_decimal_odds")
     reference = {
         identity: price
         for identity, item in markets.items()
