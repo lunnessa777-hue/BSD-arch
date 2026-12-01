@@ -289,245 +289,70 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.02     # %2 göreli oran farkı
-PREDICTION_TOLERANCE_MIN_MATCH_RATIO = 0.50  # At least half of shared selections must pass tolerance
+PREDICTION_TOLERANCE = 0.03      # ±0.03 absolute odds difference (exact odds are included)
 PREDICTION_MIN_COVERAGE = 0.5    # a candidate must share at least half of the reference markets
-PREDICTION_TOLERANCE_MIN_ODDS = 1.11
-
-def _odds_decimal(price):
-    """Parse decimal odds consistently at the archive's 3-decimal precision."""
-    from decimal import Decimal, InvalidOperation
-
-    try:
-        number = Decimal(str(price).strip().replace(",", "."))
-        if not number.is_finite() or number <= 1:
-            return None
-        return number.quantize(Decimal("0.001"))
-    except (InvalidOperation, TypeError, ValueError):
-        return None
 
 
-def _prediction_market_family(identity):
-    """Match the backtest family definition: market + period + line."""
-    import json
+def _predict_scores(current_markets, exclude_event_id=None):
+    """Scan every archived match and return the 2 with the highest match %.
 
-    try:
-        parts = json.loads(identity)
-        if isinstance(parts, list) and len(parts) >= 5:
-            family = (
-                str(parts[0]).strip().lower(),
-                str(parts[1]).strip().lower(),
-                str(parts[2]).strip().lower(),
-            )
-            outcome = f"{parts[3]}|{parts[4]}"
-            return family, outcome
-    except (TypeError, ValueError, json.JSONDecodeError):
-        pass
-    return ("unknown", "unknown", "unknown"), str(identity)
-
-
-def _prediction_js_distance(p, q):
-    """Square-root Jensen-Shannon divergence normalized to [0, 1]."""
-    from math import log, sqrt
-
-    p_sum, q_sum = sum(p), sum(q)
-    if p_sum <= 0 or q_sum <= 0 or len(p) != len(q):
-        return None
-    eps = 1e-15
-    p = [max(eps, value / p_sum) for value in p]
-    q = [max(eps, value / q_sum) for value in q]
-    middle = [(a + b) / 2 for a, b in zip(p, q)]
-    divergence = (
-        sum(a * log(a / m) for a, m in zip(p, middle))
-        + sum(b * log(b / m) for b, m in zip(q, middle))
-    ) / (2 * log(2))
-    return sqrt(max(0.0, divergence))
-
-
-def _predict_scores(current_markets, exclude_event_id=None, target_date=None, method="raw_relative"):
-    """Rank archived analogues with a selectable odds-only formula.
-
-    Historical scores are never used in ranking. Candidate kickoff must be
-    strictly earlier than the selected fixture. Formula definitions mirror
-    scripts/backtest_prediction_score_families.py; symmetric_log is excluded.
+    A market matches when the odds are exactly equal or differ by at most
+    PREDICTION_TOLERANCE. Match % = matching markets / markets present in both
+    matches. Only matches with a known full-time score can be candidates.
     """
     from math import ceil
-    from datetime import datetime, timezone
-    from decimal import Decimal
 
-    allowed_methods = {"raw_relative", "family_relative", "family_js", "family_js_penalty"}
-    if method not in allowed_methods:
-        method = "raw_relative"
-
-    def _parse_dt(value):
-        if value in (None, ""):
-            return None
-        try:
-            parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
-        except (TypeError, ValueError):
-            return None
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
-
-    cutoff = _parse_dt(target_date)
-    # Fail closed: without a valid kickoff, historical ordering cannot be guaranteed.
-    if cutoff is None:
-        return []
     history, _stats = backend.historical_market_index()
-
     reference = {}
     for identity, item in (current_markets or {}).items():
-        price = _odds_decimal(item.get("price"))
-        if price is not None:
-            reference[identity] = price
+        try:
+            reference[identity] = float(item["price"])
+        except (TypeError, ValueError, KeyError):
+            continue
     total = len(reference)
     if not total:
         return []
     min_common = max(1, ceil(total * PREDICTION_MIN_COVERAGE))
-
-    reference_families = {}
-    for identity, price in reference.items():
-        family, outcome = _prediction_market_family(identity)
-        reference_families.setdefault(family, {})[outcome] = price
-
     candidates = []
     for entry in history:
         if exclude_event_id is not None and str(entry.get("event_id")) == str(exclude_event_id):
             continue
-        candidate_date = _parse_dt(entry.get("date"))
-        # Only matches completed strictly before the target kickoff are eligible.
-        if candidate_date is None or candidate_date >= cutoff:
-            continue
         if entry.get("home_score") is None or entry.get("away_score") is None:
             continue
-
         old = entry["markets"]
-        common = exact = within = matched = 0
-        relative_differences = []
-        absolute_differences = []
-        old_families = {}
-        for identity, item in old.items():
-            price = _odds_decimal(item.get("price"))
-            if price is None:
-                continue
-            family, outcome = _prediction_market_family(identity)
-            old_families.setdefault(family, {})[outcome] = price
-
+        common = exact = within = 0
         for identity, ref_price in reference.items():
             previous = old.get(identity)
             if previous is None:
                 continue
-            price = _odds_decimal(previous.get("price"))
-            if price is None:
+            try:
+                price = float(previous["price"])
+            except (TypeError, ValueError, KeyError):
                 continue
             common += 1
-            difference = abs(ref_price - price)
-            is_exact = difference == Decimal("0.000")
-            relative_difference = difference / ref_price
-            relative_differences.append(float(relative_difference))
-            absolute_differences.append(float(difference))
-            is_within = relative_difference <= Decimal(str(PREDICTION_TOLERANCE))
-            if is_exact:
+            difference = round(abs(ref_price - price), 3)
+            if difference == 0:
                 exact += 1
-            if is_within:
+            if difference <= PREDICTION_TOLERANCE:
                 within += 1
-                matched += 1
         if common < min_common:
             continue
-
-        family_relative_scores = []
-        family_js_scores = []
-        family_hits = 0
-        for family, ref_outcomes in reference_families.items():
-            old_outcomes = old_families.get(family, {})
-            shared = sorted(set(ref_outcomes) & set(old_outcomes))
-            if not shared:
-                continue
-            family_hits += 1
-            rels = [
-                abs(float(old_outcomes[outcome] / ref_outcomes[outcome]) - 1.0)
-                for outcome in shared
-            ]
-            family_relative_scores.append(sum(rels) / len(rels))
-            # JS compares normalized inverse-odds vectors only when at least
-            # two outcomes are shared within the same market family.
-            if len(shared) >= 2:
-                p = [1.0 / float(ref_outcomes[outcome]) for outcome in shared]
-                q = [1.0 / float(old_outcomes[outcome]) for outcome in shared]
-                distance = _prediction_js_distance(p, q)
-                if distance is not None:
-                    family_js_scores.append(distance)
-
-        family_count = len(reference_families)
-        family_coverage = family_hits / family_count if family_count else 0.0
-        js_family_coverage = len(family_js_scores) / family_count if family_count else 0.0
-        coverage = common / total * 100.0
-        raw_pct = matched / common * 100.0
-        adjusted_pct = matched / total * 100.0
-        sorted_relative = sorted(relative_differences)
-        median_relative = (
-            sorted_relative[common // 2] if common % 2
-            else (sorted_relative[common // 2 - 1] + sorted_relative[common // 2]) / 2
-        )
-        mean_family_relative = (
-            sum(family_relative_scores) / len(family_relative_scores)
-            if family_relative_scores else float("inf")
-        )
-        mean_family_js = (
-            sum(family_js_scores) / len(family_js_scores)
-            if family_js_scores else float("inf")
-        )
         candidates.append({
-            "pct": raw_pct,
-            "coverage": coverage,
-            "adjusted_pct": adjusted_pct,
-            "matched": matched,
+            "pct": within / common * 100.0,
             "exact": exact,
             "within": within,
             "common": common,
-            "mean_relative_difference": sum(relative_differences) / common,
-            "median_relative_difference": median_relative,
-            "mean_absolute_odds_difference": sum(absolute_differences) / common,
-            "family_coverage": family_coverage * 100.0,
-            "js_family_coverage": js_family_coverage * 100.0,
-            "family_mean_relative_difference": mean_family_relative,
-            "family_js_distance": mean_family_js,
-            "family_js_penalty_score": (
-                mean_family_js
-                + 0.10 * (1.0 - js_family_coverage)
-                + 0.05 * (1.0 - common / total)
-            ),
             "entry": entry,
         })
-
-    # Match the backtest ranking keys; scores are not referenced.
-    candidates.sort(key=lambda c: str(c["entry"].get("date") or ""), reverse=True)
-    if method == "family_relative":
-        candidates.sort(key=lambda c: (
-            c["family_mean_relative_difference"], -c["family_coverage"],
-            -c["coverage"], -c["exact"], -c["common"]
-        ))
-    elif method == "family_js":
-        candidates.sort(key=lambda c: (
-            c["family_js_distance"], -c["js_family_coverage"],
-            -c["coverage"], -c["exact"], -c["common"]
-        ))
-    elif method == "family_js_penalty":
-        candidates.sort(key=lambda c: (
-            c["family_js_penalty_score"], -c["js_family_coverage"],
-            -c["coverage"], -c["exact"], -c["common"]
-        ))
-    else:
-        candidates.sort(key=lambda c: (
-            c["mean_relative_difference"], -c["coverage"], -c["exact"], -c["common"]
-        ))
-    return candidates
+    candidates.sort(
+        key=lambda c: (c["pct"], c["within"], c["exact"], str(c["entry"].get("date") or "")),
+        reverse=True,
+    )
+    return candidates[:2]
 
 
 current_markets = st.session_state.get("current_markets")
 selected_fixture = st.session_state.get("selected_fixture")
-
 if current_markets is not None and selected_fixture:
     with st.container(border=True):
         st.markdown("#### 03 · Maçın mevcut pazarları")
@@ -542,61 +367,21 @@ if current_markets is not None and selected_fixture:
                 "Seçim": item["outcome"],
                 "Oran": round(item["price"], 3),
             })
-        # Keep raw market prices available on demand, but collapsed to avoid clutter.
-        with st.expander(f"Pazar oranları ve seçimleri · {len(current_rows)} kayıt", expanded=False):
-            if current_rows:
-                st.dataframe(current_rows, use_container_width=True, hide_index=True)
-                st.caption("Kaynak: BSD consensus. Her satır bir pazar + seçim + varsa çizgi/periyot kombinasyonudur.")
-            else:
-                st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
-        st.markdown("##### Tahmin skor · dört formülün karşılaştırması")
+        st.metric("Kullanılabilir pazar seçimi", len(current_rows))
+        if current_rows:
+            st.dataframe(current_rows, use_container_width=True, hide_index=True)
+            st.caption("Kaynak: BSD consensus. Her satır bir pazar + seçim + varsa çizgi/periyot kombinasyonudur.")
+        else:
+            st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
+        st.markdown("##### Tahmin skor")
         if current_markets:
-            _prediction_methods = {
-                "raw_relative": "Mevcut · raw_relative",
-                "family_relative": "Family Relative",
-                "family_js": "Family JS",
-                "family_js_penalty": "Family JS + kapsama cezası",
-            }
-            _method_descriptions = {
-                "raw_relative": "Ortak pazar seçimlerindeki ortalama mutlak göreli oran farkı.",
-                "family_relative": "Pazar + periyot + çizgi ailelerini eşit ağırlıklandıran göreli fark.",
-                "family_js": "Aile bazında normalize ters-oran dağılımlarının Jensen–Shannon uzaklığı.",
-                "family_js_penalty": "Family JS uzaklığına eksik aile (%10) ve pazar seçimi (%5) kapsama cezası.",
-            }
-            st.caption(
-                "Dört formülün her biri kendi sıralamasına göre en yakın iki geçmiş maçı gösterir. "
-                "Geçmiş skorlar sıralamaya dahil edilmez; yalnızca benzer maçın gerçekleşmiş sonucudur. "
-                f"Tahmin skor hücresinde skorun gösterilmesi için ortak seçimlerin en az "
-                f"%{PREDICTION_TOLERANCE_MIN_MATCH_RATIO*100:.0f}’si ±%{PREDICTION_TOLERANCE*100:.2f} toleransında olmalıdır."
-            )
-            _market_fingerprint = tuple(sorted(
-                (str(identity), str(_odds_decimal(item.get("price"))))
-                for identity, item in current_markets.items()
-            ))
-            _predict_key = (
-                str(selected_fixture.get("id")),
-                _market_fingerprint,
-                PREDICTION_TOLERANCE,
-                PREDICTION_TOLERANCE_MIN_MATCH_RATIO,
-                PREDICTION_MIN_COVERAGE,
-                str(selected_fixture.get("date") or ""),
-                tuple(_prediction_methods),
-                "all-four-formulas-top-two+tolerance-qualified+strict-pre-match-v2",
-            )
+            _predict_key = (str(selected_fixture.get("id")), len(current_markets))
             if st.session_state.get("prediction_cache_key") != _predict_key:
-                _results_by_method = {}
-                for _method in _prediction_methods:
-                    _results_by_method[_method] = _predict_scores(
-                        current_markets,
-                        exclude_event_id=selected_fixture.get("id"),
-                        target_date=selected_fixture.get("date"),
-                        method=_method,
-                    )
-                st.session_state["prediction_cache"] = _results_by_method
+                st.session_state["prediction_cache"] = _predict_scores(
+                    current_markets, exclude_event_id=selected_fixture.get("id")
+                )
                 st.session_state["prediction_cache_key"] = _predict_key
-            _results_by_method = st.session_state.get("prediction_cache") or {}
-            # Preserve the original score-distribution model: use all raw-relative ranked candidates.
-            _all_matches = _results_by_method.get("raw_relative") or []
+            _top_matches = st.session_state.get("prediction_cache") or []
 
             def _goal_text(value):
                 try:
@@ -604,167 +389,39 @@ if current_markets is not None and selected_fixture:
                 except (TypeError, ValueError):
                     return "?"
 
-            _comparison_rows = []
-            for _method, _label in _prediction_methods.items():
-                _method_matches = (_results_by_method.get(_method) or [])[:2]
-                for _rank, _candidate in enumerate(_method_matches, start=1):
-                    _entry = _candidate["entry"]
-                    if _method == "raw_relative":
-                        _formula_distance = f"%{_candidate['mean_relative_difference'] * 100:.3f}"
-                    elif _method == "family_relative":
-                        _value = _candidate["family_mean_relative_difference"]
-                        _formula_distance = f"%{_value * 100:.3f}" if _value != float("inf") else "—"
-                    elif _method == "family_js":
-                        _value = _candidate["family_js_distance"]
-                        _formula_distance = f"{_value:.4f}" if _value != float("inf") else "—"
-                    else:
-                        _value = _candidate["family_js_penalty_score"]
-                        _formula_distance = f"{_value:.4f}" if _value != float("inf") else "—"
-                    _comparison_rows.append({
-                        "Formül": _label,
-                        "Sıra": _rank,
-                        "Tahmin skor": (
-                            f"{_goal_text(_entry.get('home_score'))}–{_goal_text(_entry.get('away_score'))}"
-                            if _candidate["common"] > 0
-                            and _candidate["within"] / _candidate["common"] >= PREDICTION_TOLERANCE_MIN_MATCH_RATIO
-                            else "Tolerans dışı"
-                        ),
-                        "Formül uzaklığı": _formula_distance,
-                        "Eşleşme %": f"{_candidate['pct']:.1f}%",
-                        "Pazar kapsama %": f"{_candidate['coverage']:.1f}%",
-                        "Düzeltilmiş eşleşme %": f"{_candidate['adjusted_pct']:.1f}%",
-                        f"%{PREDICTION_TOLERANCE * 100:.2f} tolerans içindeki seçim": f"{_candidate['within']}/{_candidate['common']}",
-                        "Geçmiş karşılaşma": f"{_entry.get('home_team') or '—'} – {_entry.get('away_team') or '—'}",
-                        "Tarih": _entry.get("date") or "—",
-                        "Lig": _league_label(_entry) or "—",
-                    })
-            if not _comparison_rows:
-                st.info(
-                    "Dört formülde de yeterli ortak pazarı olan, skoru bilinen geçmiş maç bulunamadı."
-                )
+            if not _top_matches:
+                st.info("Yeterli ortak pazarı olan, skoru bilinen geçmiş maç bulunamadı.")
             else:
-                st.dataframe(_comparison_rows, use_container_width=True, hide_index=True)
+                _score_cols = st.columns(len(_top_matches))
+                for _idx, (_col, _cand) in enumerate(zip(_score_cols, _top_matches), start=1):
+                    _entry = _cand["entry"]
+                    _col.metric(
+                        f"Tahmin skor {_idx}" + (" (en yüksek %)" if _idx == 1 else ""),
+                        f"{_goal_text(_entry.get('home_score'))}–{_goal_text(_entry.get('away_score'))}",
+                    )
+                st.dataframe(
+                    [
+                        {
+                            "Sıra": _idx,
+                            "Tahmin skor": f"{_goal_text(_c['entry'].get('home_score'))}–{_goal_text(_c['entry'].get('away_score'))}",
+                            "Eşleşme %": f"{_c['pct']:.1f}%",
+                            "Tam oran": _c["exact"],
+                            f"±{PREDICTION_TOLERANCE:.2f} içinde": _c["within"],
+                            "Ortak pazar": _c["common"],
+                            "Ev sahibi": _c["entry"].get("home_team") or "—",
+                            "Deplasman": _c["entry"].get("away_team") or "—",
+                            "Tarih": _c["entry"].get("date") or "—",
+                            "Lig": _league_label(_c["entry"]) or "—",
+                        }
+                        for _idx, _c in enumerate(_top_matches, start=1)
+                    ],
+                    use_container_width=True,
+                    hide_index=True,
+                )
                 st.caption(
-                    "Formül uzaklığı sütununda düşük değer daha iyi sıralama uyumunu ifade eder; "
-                    "raw_relative ve Family Relative yüzde fark, JS sütunları uzaklık skorudur. "
-                    f"Tahmin skorunun gösterilmesi için ortak seçimlerin en az %{PREDICTION_TOLERANCE_MIN_MATCH_RATIO * 100:.0f}’si ±%{PREDICTION_TOLERANCE * 100:.2f} içinde olmalıdır. "
-                    + " ".join(f"{label}: {description}" for key, label in _prediction_methods.items()
-                               for description in [_method_descriptions[key]])
-                )
-                st.markdown("##### Maçtan önceki günlerdeki benzer maçların skor dağılımı")
-                from datetime import date as _date_type, datetime as _datetime_type, timedelta as _timedelta
-
-                def _calendar_date(value):
-                    if value in (None, ""):
-                        return None
-                    if isinstance(value, _datetime_type):
-                        return value.date()
-                    if isinstance(value, _date_type):
-                        return value
-                    _date_text = str(value).strip()
-                    try:
-                        return _datetime_type.fromisoformat(_date_text.replace("Z", "+00:00")).date()
-                    except (TypeError, ValueError):
-                        try:
-                            return _date_type.fromisoformat(_date_text[:10])
-                        except (TypeError, ValueError):
-                            return None
-
-                _target_date = _calendar_date(selected_fixture.get("date"))
-                _lookback_days = st.selectbox(
-                    "Maçtan önceki kaç gün incelensin?",
-                    [1, 2, 3],
-                    index=1,
-                    format_func=lambda days: f"Son {days} gün",
-                    key="prediction_score_lookback_days",
-                )
-                _sample_options = [10, 20, 50, 100, 200]
-                _sample_k = st.selectbox(
-                    "Bu dönem içindeki en yakın maç sayısı",
-                    _sample_options,
-                    index=1,
-                    key="prediction_score_nearest_k",
-                )
-                if _target_date is not None:
-                    _window_start = _target_date - _timedelta(days=_lookback_days)
-                    _window_matches = [
-                        candidate for candidate in _all_matches
-                        if (_candidate_date := _calendar_date(candidate["entry"].get("date"))) is not None
-                        and _window_start <= _candidate_date < _target_date
-                        and candidate["common"] > 0
-                        and candidate["within"] / candidate["common"] >= PREDICTION_TOLERANCE_MIN_MATCH_RATIO
-                    ]
-                    _nearest_sample = _window_matches[:_sample_k]
-                else:
-                    _window_start = None
-                    _window_matches = []
-                    _nearest_sample = []
-
-                if _nearest_sample:
-                    from collections import defaultdict
-
-                    _score_groups = defaultdict(list)
-                    for _candidate in _nearest_sample:
-                        _historical_entry = _candidate["entry"]
-                        _score_key = (
-                            _goal_text(_historical_entry.get("home_score")),
-                            _goal_text(_historical_entry.get("away_score")),
-                        )
-                        _score_groups[_score_key].append(_candidate)
-
-                    _score_distribution = []
-                    for (_home_goals, _away_goals), _group in _score_groups.items():
-                        _count = len(_group)
-                        _score_distribution.append({
-                            "Skor": f"{_home_goals}–{_away_goals}",
-                            "Tekrar": _count,
-                            "Örneklem payı %": _count / len(_nearest_sample) * 100.0,
-                            "Ortalama eşleşme %": sum(x["pct"] for x in _group) / _count,
-                            "Ortalama kapsama %": sum(x["coverage"] for x in _group) / _count,
-                            "Ortalama düzeltilmiş %": sum(x["adjusted_pct"] for x in _group) / _count,
-                            "En yüksek eşleşme %": max(x["pct"] for x in _group),
-                        })
-                    _score_distribution.sort(
-                        key=lambda row: (row["Tekrar"], row["Ortalama eşleşme %"]),
-                        reverse=True,
-                    )
-                    st.caption(
-                        f"{_window_start.isoformat()} – {(_target_date - _timedelta(days=1)).isoformat()} tarihleri arasında "
-                        f"oynanan {len(_window_matches)} benzer maç bulundu; benzerlik sırasındaki ilk "
-                        f"{len(_nearest_sample)} sonuçlanmış maç incelendi. "
-                        "Örneklem payı yalnızca seçilen geçmiş dönem içindeki tekrar oranıdır; gelecek maç için kalibre edilmiş olasılık değildir."
-                    )
-                    st.dataframe(
-                        [
-                            {
-                                **row,
-                                "Örneklem payı %": f"{row['Örneklem payı %']:.1f}%",
-                                "Ortalama eşleşme %": f"{row['Ortalama eşleşme %']:.1f}%",
-                                "Ortalama kapsama %": f"{row['Ortalama kapsama %']:.1f}%",
-                                "Ortalama düzeltilmiş %": f"{row['Ortalama düzeltilmiş %']:.1f}%",
-                                "En yüksek eşleşme %": f"{row['En yüksek eşleşme %']:.1f}%",
-                            }
-                            for row in _score_distribution
-                        ],
-                        use_container_width=True,
-                        hide_index=True,
-                    )
-                else:
-                    if _target_date is None:
-                        st.warning("Seçilen maçın tarihi okunamadığı için maç öncesi dönem hesaplanamadı.")
-                    else:
-                        st.info(
-                            f"{_window_start.isoformat()} – {(_target_date - _timedelta(days=1)).isoformat()} "
-                            "aralığında ortak pazar ve skor koşullarını sağlayan geçmiş maç bulunamadı."
-                        )
-
-                st.caption(
-                    "Sıralama, ortak pazarlardaki ortalama göreli oran farkının en küçüğüne göre yapılır; "
-                    "tolerans yüzdesi yalnızca ek eşleşme göstergesidir. "
-                    f"Oranlar {len(current_markets)} pazar kimliğinde, 0.001 hassasiyetinde karşılaştırılır. "
-                    f"%{PREDICTION_TOLERANCE * 100:.2f} tolerans içindeki pazar sayısı ayrıca gösterilir. "
-                    "Yalnızca referans maçın başlama saatinden önce oynanmış, pazarların en az yarısını paylaşan "
-                    "ve tam zaman skoru bilinen maçlar aday sayılır."
+                    f"Arşivdeki tüm maçlar, bu maçın {len(current_markets)} pazar oranıyla tam oran ve ±{PREDICTION_TOLERANCE:.2f} toleransla "
+                    "karşılaştırıldı. Eşleşme % = eşleşen pazar ÷ iki maçta da bulunan pazar. "
+                    "Yalnızca pazarların en az yarısını paylaşan ve skoru bilinen maçlar aday sayılır."
                 )
         if st.button("TÜM PAZARLARLA GEÇMİŞ MAÇLARI KARŞILAŞTIR  →", type="primary", use_container_width=True, disabled=not bool(current_markets)):
             with st.spinner("Tüm pazarlar tarihsel açılış oranlarıyla karşılaştırılıyor..."):
@@ -894,325 +551,569 @@ if "historical_results" in st.session_state:
 
 with st.container(border=True):
     st.markdown("#### 05 · Tüm pazarlar oran tablosu")
-    st.caption(
-        "Seçilen maçın market olasılık profili, arşivdeki tamamlanmış maçların profilleriyle karşılaştırılır. "
-        "Eski rakam-permütasyon ve son-hane kuralları bu bölümden kaldırılmıştır."
-    )
-    with st.spinner("Arşivdeki market profilleri hazırlanıyor..."):
+    st.caption("GitHub arşivindeki maçlar ve tüm açılış/kapanış oranları. Referans maç seçildiğinde aynı pazarlar karşılaştırılır; tüm karşılaştırılabilir maçlar eşleşme yüzdesine göre sıralanır.")
+    with st.spinner("Arşivdeki tüm pazar oranları tabloya hazırlanıyor..."):
         market_matches, market_stats = backend.historical_market_index()
 
     if not market_matches:
         st.info("Açılış oranı bulunan geçmiş maç henüz indekslenmemiş.")
     else:
-        import json
-        import math
-        from collections import defaultdict
+        import hashlib
+        import re
         from decimal import Decimal, InvalidOperation
 
-        def _market_column_label(identity, item):
-            raw = str(identity)
-            closing = raw.endswith("::closing")
-            if closing:
-                raw = raw[:-len("::closing")]
-            try:
-                market, period, line, outcome, push = json.loads(raw)
-            except (ValueError, TypeError):
-                market, period, line, outcome, push = "Pazar", "", "", raw, ""
-            parts = [str(market), str(period)]
-            if line not in (None, ""):
-                parts.append(f"Çizgi {line}")
-            parts.extend([str(outcome), "Kapanış" if closing else "Açılış"])
-            return " | ".join(parts)
+        def _market_column_label(identity, price_row):
+            identity_text = str(identity)
+            is_closing = identity_text.endswith("::closing")
+            base_identity = identity_text[:-len("::closing")] if is_closing else identity_text
+            price_type = "closing" if is_closing else "opening"
+            label_parts = [
+                str(price_row.get("market") or "Pazar"),
+                str(price_row.get("period") or "full_time"),
+            ]
+            if price_row.get("line") is not None:
+                label_parts.append(f"Çizgi {price_row['line']}")
+            label_parts.append(str(price_row.get("outcome") or "Seçim"))
+            label_parts.append("Açılış" if price_type == "opening" else "Kapanış")
+            identity_tag = hashlib.sha1(str(base_identity).encode("utf-8")).hexdigest()[:8]
+            label_parts.append(f"ID {identity_tag}")
+            return " | ".join(label_parts)
 
+        def _digit_signature(value):
+            """Whole part must be equal; the three decimals are compared as a multiset (1.374 ~ 1.347, not 3.174)."""
+            try:
+                number = Decimal(str(value).strip().replace(",", "."))
+                if not number.is_finite() or number <= 1:
+                    return None
+                fixed = number.quantize(Decimal("0.001"))
+                whole, decimals = format(fixed, ".3f").split(".")
+                return f"{whole}.{''.join(sorted(decimals))}"
+            except (InvalidOperation, TypeError, ValueError):
+                return None
+
+        def _same_odds(left, right):
+            """True when two odds are the same number (3-decimal precision)."""
+            try:
+                return round(float(left), 3) == round(float(right), 3)
+            except (TypeError, ValueError):
+                return False
+
+        market_labels = {}
+        for match in market_matches:
+            for identity, price_row in match.get("markets", {}).items():
+                identity = str(identity)
+                market_labels[identity] = _market_column_label(identity, price_row)
+
+        reference_identity_prices = {}
+        reference_identity_labels = {}
         reference_fixture_id = None
-        reference_prices = {}
-        reference_match = None
         if current_markets is not None and selected_fixture:
             reference_fixture_id = str(selected_fixture.get("id"))
-            reference_match = next(
-                (m for m in market_matches
-                 if str(m.get("event_id", "")) == reference_fixture_id),
+            archived_reference = next(
+                (match for match in market_matches
+                 if str(match.get("event_id", "")) == reference_fixture_id),
                 None,
             )
-            if reference_match:
-                reference_prices = reference_match.get("markets", {})
-            else:
-                reference_prices = {
+            reference_prices = (
+                archived_reference.get("markets", {})
+                if archived_reference
+                else {
                     str(identity): {**item, "price_type": "opening"}
                     for identity, item in current_markets.items()
                 }
-
-        def _js_similarity(prob_a, prob_b):
-            """Return 1 - sqrt(Jensen-Shannon divergence), bounded to [0, 1]."""
-            outcomes = set(prob_a) | set(prob_b)
-            midpoint = {
-                outcome: (prob_a.get(outcome, 0.0) + prob_b.get(outcome, 0.0)) / 2.0
-                for outcome in outcomes
-            }
-            divergence = 0.0
-            for outcome in outcomes:
-                pa = prob_a.get(outcome, 0.0)
-                pb = prob_b.get(outcome, 0.0)
-                pm = midpoint[outcome]
-                if pa > 0:
-                    divergence += 0.5 * pa * math.log2(pa / pm)
-                if pb > 0:
-                    divergence += 0.5 * pb * math.log2(pb / pm)
-            return 1.0 - math.sqrt(max(0.0, min(1.0, divergence)))
-
-        def _build_profile(markets, price_type):
-            grouped = defaultdict(dict)
-            for identity, item in (markets or {}).items():
-                identity = str(identity)
-                is_closing = identity.endswith("::closing")
-                if ("closing" if is_closing else "opening") != price_type:
-                    continue
-                raw_identity = identity[:-len("::closing")] if is_closing else identity
-                try:
-                    parts = json.loads(raw_identity)
-                    if not isinstance(parts, list) or len(parts) != 5:
-                        continue
-                    market, period, line, outcome, push = parts
-                    price = float(item.get("price"))
-                    if price <= 1 or price == float("inf"):
-                        continue
-                except (ValueError, TypeError, KeyError):
-                    continue
-                key = (str(market), str(period), str(line), str(push))
-                grouped[key][str(outcome)] = price
-
-            profile = {}
-            for key, prices in grouped.items():
-                if len(prices) < 2:
-                    continue
-                implied = {outcome: 1.0 / price for outcome, price in prices.items()}
-                total = sum(implied.values())
-                if total > 0:
-                    profile[key] = {outcome: probability / total
-                                    for outcome, probability in implied.items()}
-            return profile
-
-        comparison_rows = []
-        if reference_prices:
-            available_types = {
-                "closing" if str(identity).endswith("::closing") else "opening"
-                for identity in reference_prices
-            }
-            if len(available_types) > 1:
-                selected_price_type = st.selectbox(
-                    "Karşılaştırma oranı",
-                    ["opening", "closing"],
-                    format_func=lambda value: "Açılış oranları" if value == "opening" else "Kapanış oranları",
-                    key="market_profile_price_type_v2",
-                )
-            else:
-                selected_price_type = next(iter(available_types))
-            reference_profile = _build_profile(reference_prices, selected_price_type)
-            reference_market_columns = {}
+            )
             for identity, item in reference_prices.items():
                 identity = str(identity)
-                is_closing = identity.endswith("::closing")
-                if ("closing" if is_closing else "opening") == selected_price_type:
-                    reference_market_columns[identity] = _market_column_label(identity, item)
-            if not reference_profile:
-                st.warning("Referans maçta normalize edilebilecek en az iki sonuçlu market bulunamadı.")
+                try:
+                    price = float(item["price"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                reference_identity_prices[identity] = price
+                label = market_labels.get(identity) or _market_column_label(identity, item)
+                market_labels[identity] = label
+                reference_identity_labels[identity] = label
+
+        odds_columns = list(dict.fromkeys(market_labels.values()))
+        base_rows = []
+        for match in market_matches:
+            ht_home = match.get("half_time_home_score")
+            ht_away = match.get("half_time_away_score")
+            ft_home = match.get("home_score")
+            ft_away = match.get("away_score")
+
+            def _result_code(home_goals, away_goals):
+                if home_goals is None or away_goals is None:
+                    return None
+                if home_goals > away_goals:
+                    return "1"
+                if home_goals < away_goals:
+                    return "2"
+                return "X"
+
+            ht_score = f"{ht_home}–{ht_away}" if ht_home is not None and ht_away is not None else "—"
+            ft_score = f"{ft_home}–{ft_away}" if ft_home is not None and ft_away is not None else "—"
+            ht_result = _result_code(ht_home, ht_away)
+            ft_result = _result_code(ft_home, ft_away)
+            row = {
+                "Tarih": match.get("date") or "—",
+                "Lig": _league_label(match) or "—",
+                "Ev sahibi": match.get("home_team") or "—",
+                "Deplasman": match.get("away_team") or "—",
+                "İY Skoru": ht_score,
+                "MS Skoru": ft_score,
+                "HT/FT": f"{ht_result}/{ft_result}" if ht_result and ft_result else "—",
+                "_event_id": str(match.get("event_id", "")),
+                "_market_prices_by_identity": {},
+            }
+            for identity, price_row in match.get("markets", {}).items():
+                identity = str(identity)
+                try:
+                    price = float(price_row["price"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                row[market_labels[identity]] = price
+                row["_market_prices_by_identity"][identity] = price
+            base_rows.append(row)
+
+        if reference_fixture_id and not any(r.get("_event_id") == reference_fixture_id for r in base_rows):
+            reference_row = {
+                "Tarih": selected_fixture.get("date") or "—",
+                "Lig": _league_label(selected_fixture) or "—",
+                "Ev sahibi": selected_fixture.get("home_team") or "—",
+                "Deplasman": selected_fixture.get("away_team") or "—",
+                "İY Skoru": "—",
+                "MS Skoru": "—",
+                "HT/FT": "—",
+                "_event_id": reference_fixture_id,
+                "_market_prices_by_identity": dict(reference_identity_prices),
+            }
+            for identity, price in reference_identity_prices.items():
+                reference_row[reference_identity_labels[identity]] = price
+            base_rows.append(reference_row)
+
+        # --- Tarih ve skor filtreleri (yalnızca 05 bölümü) ---
+        def _is_reference_row(item):
+            return bool(reference_fixture_id and item.get("_event_id") == reference_fixture_id)
+
+        def _score_sort_key(text):
+            try:
+                home_goals, away_goals = str(text).replace("-", "–").split("–")
+                return (int(home_goals), int(away_goals))
+            except (TypeError, ValueError):
+                return (999, 999)
+
+        def _score_options(column):
+            return sorted(
+                {item.get(column) for item in base_rows if item.get(column) not in (None, "—")},
+                key=_score_sort_key,
+            )
+
+        _dated = [
+            match_date(item.get("Tarih")) for item in base_rows if not _is_reference_row(item)
+        ]
+        _dated = [d for d in _dated if d is not None]
+        _date_min = min(_dated) if _dated else None
+        _date_max = max(_dated) if _dated else None
+
+        _league_names = sorted(
+            {str(item.get("Lig")).strip() for item in base_rows if item.get("Lig") not in (None, "—", "")},
+            key=str.casefold,
+        )
+        flt_date, flt_league, flt_ms, flt_ht = st.columns([1.2, 1, 1, 1])
+        date_start = date_end = None
+        with flt_date:
+            if _date_min is not None:
+                picked_range = st.date_input(
+                    "Maç tarihi aralığı",
+                    value=(_date_min, _date_max),
+                    key=f"market_table_date_range_{_date_min}_{_date_max}",
+                )
+                if isinstance(picked_range, (tuple, list)) and len(picked_range) == 2:
+                    date_start, date_end = picked_range
+                elif isinstance(picked_range, (tuple, list)) and len(picked_range) == 1:
+                    date_start = date_end = picked_range[0]
+                else:
+                    date_start = date_end = picked_range
             else:
-                min_coverage = st.slider(
-                    "Asgari ortak market kapsamı",
-                    min_value=0.25, max_value=1.0, value=0.50, step=0.05,
-                    format="%.0f%%",
-                    key="market_profile_min_coverage",
-                )
-                min_common = max(1, int(__import__("math").ceil(len(reference_profile) * min_coverage)))
+                st.caption("Tarih bilgisi olan maç yok.")
+        with flt_league:
+            league_selected = st.multiselect(
+                "Lig (boş = tümü)",
+                _league_names,
+                key=f"market_table_league_{hash(tuple(_league_names))}",
+            )
+        with flt_ms:
+            ms_selected = st.multiselect(
+                "MS skoru (boş = tümü)", _score_options("MS Skoru"), key="market_table_ms_score"
+            )
+        with flt_ht:
+            ht_selected = st.multiselect(
+                "İY skoru (boş = tümü)", _score_options("İY Skoru"), key="market_table_ht_score"
+            )
 
-                for match in market_matches:
-                    if str(match.get("event_id", "")) == reference_fixture_id:
-                        continue
-                    # Yalnızca skoru bilinen, tamamlanmış maçları tarihsel örnek kabul et.
-                    if match.get("home_score") is None or match.get("away_score") is None:
-                        continue
-                    candidate_profile = _build_profile(match.get("markets", {}), selected_price_type)
-                    common = [
-                        key for key, ref in reference_profile.items()
-                        if key in candidate_profile
-                        and set(ref) == set(candidate_profile[key])
-                    ]
-                    if len(common) < min_common:
-                        continue
+        _date_filter_active = (
+            date_start is not None and (date_start, date_end) != (_date_min, _date_max)
+        )
 
-                    # Eski ölçüyü karşılaştırma amacıyla koru.
-                    tv_similarities = []
-                    # V2: Jensen-Shannon benzerliği; aynı market ailesindeki
-                    # farklı çizgiler önce kendi içinde ortalanır, sonra her
-                    # market ailesi eşit ağırlık alır.
-                    family_similarities = defaultdict(list)
-                    for key in common:
-                        ref = reference_profile[key]
-                        candidate = candidate_profile[key]
-                        tv_distance = 0.5 * sum(abs(ref[o] - candidate[o]) for o in ref)
-                        tv_similarities.append(1.0 - tv_distance)
-                        family_key = (key[0], key[1])  # market + period
-                        family_similarities[family_key].append(
-                            _js_similarity(ref, candidate)
+        def _passes_filters(item):
+            if _date_filter_active:
+                item_date = match_date(item.get("Tarih"))
+                if item_date is None or item_date < date_start or item_date > date_end:
+                    return False
+            if league_selected and str(item.get("Lig") or "").strip() not in league_selected:
+                return False
+            if ms_selected and item.get("MS Skoru") not in ms_selected:
+                return False
+            if ht_selected and item.get("İY Skoru") not in ht_selected:
+                return False
+            return True
+
+        _rows_before_filters = len(base_rows)
+        base_rows = [item for item in base_rows if _is_reference_row(item) or _passes_filters(item)]
+        if _date_filter_active or league_selected or ms_selected or ht_selected:
+            st.caption(
+                f"Tarih/lig/skor filtresi: {len(base_rows):,} / {_rows_before_filters:,} maç kaldı "
+                "(referans maç her zaman listede kalır)."
+            )
+
+        # --- 05'i güçlendirme ayarları ---
+        MARKET_TABLE_MIN_COVERAGE = 0.5  # maçın, referansın kullanılabilir pazarlarının en az yarısını paylaşması gerekir
+        ctl_min_odds, ctl_rule = st.columns([1, 2])
+        min_trivial_odds = ctl_min_odds.number_input(
+            "Önemsiz pazar sınırı (oran bunun altındaysa sayılmaz)",
+            min_value=1.0, max_value=3.0, value=1.10, step=0.05,
+            key="market_table_min_odds",
+        )
+        rule_choice = ctl_rule.selectbox(
+            "Kural ayarı",
+            [
+                "Her rakam ±3 oynar, rakam deseni aynı kalır (önerilen)",
+                "Her rakam ±2 oynar (daha sıkı)",
+            ],
+            key="market_table_rule_choice",
+        )
+        rule_max_shift = 3 if "±3" in rule_choice else 2
+        rule_keep_pattern = rule_max_shift == 3
+
+        from collections import Counter as _Counter
+        from itertools import permutations as _permutations
+
+        def _odds_parts(value):
+            """(tam kısım, 3 ondalık rakam) ya da geçersizse None."""
+            try:
+                number = Decimal(str(value).strip().replace(",", "."))
+                if not number.is_finite() or number <= 1:
+                    return None
+                whole, decimals = format(number.quantize(Decimal("0.001")), ".3f").split(".")
+                return int(whole), [int(d) for d in decimals]
+            except (InvalidOperation, TypeError, ValueError):
+                return None
+
+        def _new_rule_match(reference_price, candidate_price):
+            """Yeni permütasyon kuralı (kırmızı işaretlenir).
+
+            1) Tam kısım: referans + 1 olmalı (1.965 -> sadece 2.xxx).
+            2) Ondalık 3 rakam: sıradan bağımsız eşleştirilir (permütasyon); her rakam
+               referanstaki karşılığından en fazla rule_max_shift uzakta olabilir
+               (0-9 dairesel: 9'un +1'i 0'dır).
+            3) ±3 ayarında rakam deseni de aynı kalmalıdır: referansta 3 farklı rakam varsa
+               yeni oranda da 3 farklı rakam olmalı (965 -> 727 olmaz, 7 tekrar ediyor).
+            """
+            ref = _odds_parts(reference_price)
+            cand = _odds_parts(candidate_price)
+            if ref is None or cand is None:
+                return False
+            if cand[0] != ref[0] + 1:
+                return False
+            if rule_keep_pattern and sorted(_Counter(ref[1]).values()) != sorted(_Counter(cand[1]).values()):
+                return False
+            for arrangement in _permutations(cand[1]):
+                if all(min((a - b) % 10, (b - a) % 10) <= rule_max_shift for a, b in zip(ref[1], arrangement)):
+                    return True
+            return False
+
+        reference_signatures = {
+            identity: _digit_signature(price)
+            for identity, price in reference_identity_prices.items()
+        }
+        from math import ceil as _ceil
+        # Neredeyse kesin (çok düşük oranlı) pazarlar her maçta eşleşip yüzdeyi şişirdiği için hesaba katılmaz.
+        _usable_reference = {
+            identity for identity, price in reference_identity_prices.items()
+            if reference_signatures.get(identity) is not None and price >= min_trivial_odds
+        }
+        _min_comparable = max(1, _ceil(len(_usable_reference) * MARKET_TABLE_MIN_COVERAGE))
+        comparison_rows = []
+        highlight_flags = []
+        for source_row in base_rows:
+            is_reference = bool(
+                reference_fixture_id
+                and source_row.get("_event_id") == reference_fixture_id
+            )
+            row = {key: value for key, value in source_row.items() if not key.startswith("_")}
+            row_match_flags = {}
+            if reference_identity_prices:
+                matched = 0
+                comparable = 0
+                candidate_prices = source_row.get("_market_prices_by_identity", {})
+                closeness_scores = []
+                for identity, target_signature in reference_signatures.items():
+                    if identity not in _usable_reference:
+                        continue
+                    candidate_price = candidate_prices.get(identity)
+                    candidate_signature = _digit_signature(candidate_price)
+                    if candidate_signature is None:
+                        continue
+                    comparable += 1
+                    reference_price = reference_identity_prices.get(identity)
+                    try:
+                        _high = max(float(reference_price), float(candidate_price))
+                        closeness_scores.append(
+                            max(0.0, 1.0 - abs(float(reference_price) - float(candidate_price)) / _high)
                         )
+                    except (TypeError, ValueError, ZeroDivisionError):
+                        pass
+                    is_match = _new_rule_match(reference_price, candidate_price)
+                    if is_match:
+                        matched += 1
+                        row_match_flags[reference_identity_labels[identity]] = True
 
-                    family_scores = [
-                        sum(values) / len(values)
-                        for values in family_similarities.values()
-                    ]
-                    similarity = sum(family_scores) / len(family_scores)
-                    tv_similarity = sum(tv_similarities) / len(tv_similarities)
-                    coverage = len(common) / len(reference_profile)
-                    ht_home = match.get("half_time_home_score")
-                    ht_away = match.get("half_time_away_score")
-                    comparison_rows.append({
-                        "Tarih": match.get("date") or "—",
-                        "Lig": match.get("league") or "—",
-                        "Ev sahibi": match.get("home_team") or "—",
-                        "Deplasman": match.get("away_team") or "—",
-                        "İY Skoru": f"{ht_home}–{ht_away}" if ht_home is not None and ht_away is not None else "—",
-                        "MS Skoru": f"{match.get('home_score')}–{match.get('away_score')}",
-                        "Ortak market": len(common),
-                        "Referans market": len(reference_profile),
-                        "Market kapsamı %": coverage,
-                        "Karşılaştırılan market ailesi": len(family_similarities),
-                        "Profil benzerliği %": similarity,
-                        "TV benzerliği % (eski)": tv_similarity,
-                        "Olasılık farkı %": 1.0 - similarity,
-                        "_event_id": str(match.get("event_id", "")),
-                        "_markets": match.get("markets", {}),
-                        "_market_odds": {
-                            label: (
-                                match.get("markets", {}).get(identity, {}).get("price")
-                                if match.get("markets", {}).get(identity) is not None
-                                else None
-                            )
-                            for identity, label in reference_market_columns.items()
-                        },
-                    })
-
-                # Rank strictly by the unmodified odds-profile similarity.
-                # Historical final scores are displayed as outcomes only.
-                comparison_rows.sort(
-                    key=lambda row: row["Profil benzerliği %"],
-                    reverse=True,
-                )
-                st.caption(
-                    f"Referans: {selected_fixture.get('home_team')} – {selected_fixture.get('away_team')} · "
-                    f"{len(reference_profile):,} normalize edilebilir market · "
-                    f"{len(comparison_rows):,} tamamlanmış tarihsel maç."
-                )
-                st.caption(
-                    "Aynı market, dönem, çizgi ve sonuç seçenekleri eşleştirilir; açılış ve kapanış ayrı incelenir. "
-                    "V2 benzerliği Jensen-Shannon uzaklığından hesaplanır. Aynı market + dönem ailesindeki "
-                    "çizgiler önce ortalanır; market aileleri eşit ağırlık alır. Eski Total Variation "
-                    "benzerliği de karşılaştırma için gösterilir. Sıralama yalnızca V2 oran benzerliğine "
-                    "göredir; geçmiş maçların skorları sıralamayı etkilemez. Bu puan tahmin olasılığı değildir."
-                )
-
-                filter_a, filter_b, filter_c = st.columns(3)
-                with filter_a:
-                    league_values = sorted({str(r["Lig"]) for r in comparison_rows if r["Lig"] != "—"},
-                                            key=str.casefold)
-                    chosen_leagues = st.multiselect("Lig filtresi", league_values,
-                                                    key="market_profile_leagues")
-                with filter_b:
-                    home_values = sorted({str(r["Ev sahibi"]) for r in comparison_rows},
-                                         key=str.casefold)
-                    chosen_home = st.selectbox("Ev sahibi filtresi", ["Tümü"] + home_values,
-                                               key="market_profile_home")
-                with filter_c:
-                    away_values = sorted({str(r["Deplasman"]) for r in comparison_rows},
-                                         key=str.casefold)
-                    chosen_away = st.selectbox("Deplasman filtresi", ["Tümü"] + away_values,
-                                               key="market_profile_away")
-
-                if chosen_leagues:
-                    comparison_rows = [r for r in comparison_rows if r["Lig"] in chosen_leagues]
-                if chosen_home != "Tümü":
-                    comparison_rows = [r for r in comparison_rows if r["Ev sahibi"] == chosen_home]
-                if chosen_away != "Tümü":
-                    comparison_rows = [r for r in comparison_rows if r["Deplasman"] == chosen_away]
-
-                if comparison_rows:
-                    st.markdown("##### En yakın geçmiş maçların skor dağılımı")
-                    score_sample_size = st.selectbox(
-                        "Skor dağılımı için en yakın maç sayısı",
-                        [10, 20, 50, 100],
-                        index=1,
-                        key="market_profile_score_sample_size_v2",
-                    )
-                    nearest_rows = comparison_rows[:score_sample_size]
-                    score_counts = defaultdict(int)
-                    for item in nearest_rows:
-                        score_counts[item["MS Skoru"]] += 1
-                    score_rows = [
-                        {
-                            "Maç sonu skoru": score,
-                            "Adet": count,
-                            "Örneklem içindeki pay %": count / len(nearest_rows),
-                        }
-                        for score, count in sorted(
-                            score_counts.items(),
-                            key=lambda pair: (-pair[1], pair[0]),
-                        )
-                    ]
-                    st.caption(
-                        f"En yakın {len(nearest_rows)} tarihsel maçın skor dağılımı. "
-                        "Bu tablo sıralamayı değiştirmez ve gelecek maç için tahmin olasılığı değildir."
-                    )
-                    st.dataframe(
-                        __import__("pandas").DataFrame(score_rows).style.format(
-                            {"Örneklem içindeki pay %": "{:.1%}"}
-                        ),
-                        use_container_width=True,
-                        hide_index=True,
-                    )
-
-                display_rows = []
-                for rank, row in enumerate(comparison_rows[:500], start=1):
-                    display_row = {
-                        "Sıra": rank,
-                        "Tarih": row["Tarih"],
-                        "Lig": row["Lig"],
-                        "Ev sahibi": row["Ev sahibi"],
-                        "Deplasman": row["Deplasman"],
-                        "İY Skoru": row["İY Skoru"],
-                        "MS Skoru": row["MS Skoru"],
-                        "Ortak market": row["Ortak market"],
-                        "Referans market": row["Referans market"],
-                        "Market kapsamı %": row["Market kapsamı %"],
-                        "Market ailesi": row["Karşılaştırılan market ailesi"],
-                        "Profil benzerliği % (V2)": row["Profil benzerliği %"],
-                        "TV benzerliği % (eski)": row["TV benzerliği % (eski)"],
-                        "Olasılık farkı %": row["Olasılık farkı %"],
-                    }
-                    display_row.update(row["_market_odds"])
-                    display_rows.append(display_row)
-                if display_rows:
-                    import pandas as pd
-                    frame = pd.DataFrame(display_rows)
-                    st.dataframe(
-                        frame.style.format({
-                            "Market kapsamı %": "{:.1%}",
-                            "Profil benzerliği % (V2)": "{:.1%}",
-                            "TV benzerliği % (eski)": "{:.1%}",
-                            "Olasılık farkı %": "{:.1%}",
-                        }),
-                        use_container_width=True, hide_index=True, height=560,
+                if is_reference:
+                    row["Eşleşen pazar"] = None
+                    row["Karşılaştırılan pazar"] = None
+                    row["Eşleşme %"] = None
+                    row["Ort. yakınlık %"] = None
+                elif comparable > 0 and comparable >= _min_comparable:
+                    row["Eşleşen pazar"] = matched
+                    row["Karşılaştırılan pazar"] = comparable
+                    row["Eşleşme %"] = matched / comparable
+                    row["Ort. yakınlık %"] = (
+                        sum(closeness_scores) / len(closeness_scores) if closeness_scores else None
                     )
                 else:
-                    st.info("Bu filtrelerle yeterli ortak market kapsamına sahip tamamlanmış maç bulunamadı.")
-        else:
-            reference_profile = {}
-            st.info("Karşılaştırma için önce yukarıdan bir referans maç seçip oranlarını yükle.")
+                    # Ortak pazar yok ya da referansın pazarlarının yarısından az: karşılaştırma dışı.
+                    continue
+            comparison_rows.append((is_reference, matched if reference_identity_prices and not is_reference else 0,
+                                    comparable if reference_identity_prices and not is_reference else 0,
+                                    row, row_match_flags))
 
-        st.caption(
-            f"Arşiv taraması: {market_stats.get('events_seen', 0):,} maç · "
-            f"İndekse alınan: {market_stats.get('indexed', 0):,} maç · "
-            f"Toplam açılış/kapanış pazar seçimi: {market_stats.get('market_selections', 0):,}. "
-            "Yalnızca aynı market yapısı ve sonuç seçenekleri karşılaştırılır."
-        )
+        if reference_identity_prices:
+            comparison_rows.sort(
+                key=lambda item: (
+                    0 if item[0] else 1,
+                    -(item[1] / item[2]) if item[2] else 0,
+                    -(item[3].get("Ort. yakınlık %") or 0),
+                    -item[1],
+                    str(item[3].get("Tarih") or ""),
+                )
+            )
+            st.caption(
+                f"Referans: {selected_fixture.get('home_team')} – {selected_fixture.get('away_team')} · "
+                f"{len(reference_identity_prices):,} referans pazarı · "
+                f"{max(0, len(comparison_rows) - 1):,} karşılaştırılabilir maç. "
+                "Sıralama: aşağıdaki \"Sıralama\" seçimine göre (varsayılan: en çok kırmızı, eşitlikte yüksek yüzde). "
+                "Eşleşme yüzdesi = eşleşen pazar / karşılaştırılabilen pazar. "
+                "Tabloda en az bir pazarda eşleşen maçlar listelenir; her maçın referanstaki tüm pazarlara ait oranları gösterilir, "
+                "yeni kurala uyan oranlar kırmızı işaretlenir."
+            )
+            st.caption("Renkler: SARI satır = referans maç · KIRMIZI hücre = yeni kurala uyan pazar.")
+            st.caption(
+                "Yeni kural (kırmızı): referans oranın tam kısmı +1 olmalı (1.965 → yalnızca 2.xxx); ondalık 3 rakam "
+                f"sırasından bağımsız eşleştirilir (permütasyon) ve her rakam ±{rule_max_shift} oynayabilir (0–9 dairesel: 9'dan sonra 0). "
+                + ("Rakam deseni aynı kalmalı: referansta 3 farklı rakam varsa yeni oranda da 3 farklı rakam olmalı. " if rule_keep_pattern else "")
+                +
+                f"Oranı {min_trivial_odds:.2f}'in altındaki pazarlar sayılmaz; referansın kullanılabilir pazarlarının en az "
+                f"%{int(MARKET_TABLE_MIN_COVERAGE * 100)}'ini paylaşmayan maçlar listelenmez. "
+                "Ort. yakınlık % eşit yüzdelerde sıralamayı belirler."
+            )
+            ctl_sort, ctl_home, ctl_away = st.columns(3)
+            sort_mode = ctl_sort.selectbox(
+                "Sıralama",
+                ["En çok kırmızı (eşleşen pazar) → az", "Eşleşme % yüksek → düşük"],
+                key="market_table_sort_mode_v2",
+            )
+            # Takım listeleri arşivdeki TÜM maçlardan (referans maçın takımları dahil) gelir;
+            # referans maçın takımı listenin en başında yer alır.
+            def _team_names(column, reference_name):
+                names = sorted(
+                    {str(item.get(column)).strip() for item in base_rows
+                     if item.get(column) not in (None, "—", "")},
+                    key=str.casefold,
+                )
+                reference_name = str(reference_name or "").strip()
+                if reference_name in names:
+                    names.remove(reference_name)
+                    names.insert(0, reference_name)
+                return names
+
+            _home_names = _team_names("Ev sahibi", selected_fixture.get("home_team"))
+            _away_names = _team_names("Deplasman", selected_fixture.get("away_team"))
+            home_team_pick = ctl_home.selectbox(
+                "Ev sahibi takım (sadece evde oynadığı maçlar)",
+                ["Tümü"] + _home_names,
+                key="market_table_home_team",
+            )
+            away_team_pick = ctl_away.selectbox(
+                "Deplasman takımı (sadece deplasmanda oynadığı maçlar)",
+                ["Tümü"] + _away_names,
+                key="market_table_away_team",
+            )
+            _before_filter = max(0, len(comparison_rows) - 1)
+            comparison_rows = [
+                item for item in comparison_rows
+                if item[0] or (
+                    item[1] > 0
+                    and (home_team_pick == "Tümü" or str(item[3].get("Ev sahibi") or "").strip() == home_team_pick)
+                    and (away_team_pick == "Tümü" or str(item[3].get("Deplasman") or "").strip() == away_team_pick)
+                )
+            ]
+            _after_filter = max(0, len(comparison_rows) - 1)
+            if (home_team_pick != "Tümü" or away_team_pick != "Tümü") and _after_filter == 0:
+                st.info("Seçtiğin takım için eşleşmesi olan (kırmızı hücreli) maç bulunamadı; yalnızca referans maç gösteriliyor.")
+            if sort_mode.startswith("En çok kırmızı"):
+                # Önce kırmızı (eşleşen pazar) sayısı, eşitlikte eşleşme yüzdesi.
+                comparison_rows.sort(
+                    key=lambda item: (
+                        0 if item[0] else 1,
+                        -item[1],
+                        -(item[1] / item[2]) if item[2] else 0,
+                        -(item[3].get("Ort. yakınlık %") or 0),
+                        str(item[3].get("Tarih") or ""),
+                    )
+                )
+            # Tarayıcıyı/Styler'ı korumak için sabit üst sınır (kutu kaldırıldı).
+            comparison_rows = comparison_rows[:501]
+            st.caption(
+                f"Eşleşmesi olan {_after_filter:,} / {_before_filter:,} karşılaştırılabilir maç · "
+                f"tabloda gösterilen: {max(0, len(comparison_rows) - 1):,} maç (+ referans)."
+            )
+        else:
+            comparison_rows.sort(key=lambda item: str(item[3].get("Tarih") or ""))
+            st.caption(
+                f"{len(comparison_rows):,} maç · {len(odds_columns):,} farklı pazar sütunu. "
+                "Karşılaştırma için üst bölümden referans maçı seçip oranlarını getir."
+            )
+
+        if reference_identity_prices:
+            # Listelenen maçların referanstaki TÜM pazarlara ait oranları gösterilir;
+            # yeni kurala uyan hücreler kırmızı işaretlenir.
+            _reference_labels = set(reference_identity_labels.values())
+            shown_odds_columns = [c for c in odds_columns if c in _reference_labels]
+        else:
+            shown_odds_columns = list(odds_columns)
+
+        # 05 · Tüm pazarlar tablosunda pazar adı ve oran üzerinden görüntü filtresi.
+        search_col, odds_col = st.columns([2, 1])
+        with search_col:
+            market_search = st.text_input(
+                "Aranacak pazar",
+                placeholder="Örn. Match Winner, Over 2.5, Both Teams To Score",
+                key="market_table_market_search",
+            ).strip().casefold()
+        with odds_col:
+            odds_search_raw = st.text_input(
+                "Oran",
+                placeholder="Örn. 1,85",
+                key="market_table_odds_search",
+            ).strip()
+
+        if market_search:
+            shown_odds_columns = [
+                column for column in shown_odds_columns
+                if market_search in str(column).casefold()
+            ]
+
+        odds_search_value = None
+        if odds_search_raw:
+            try:
+                odds_search_value = float(Decimal(odds_search_raw.replace(",", ".")))
+                if not (odds_search_value > 1 and odds_search_value < float("inf")):
+                    raise ValueError
+            except (InvalidOperation, TypeError, ValueError):
+                st.warning("Oran alanına 1'den büyük geçerli bir oran gir. Örnek: 1,85")
+                odds_search_value = None
+
+        if market_search or odds_search_value is not None:
+            _rows_before_market_search = len(comparison_rows)
+            if odds_search_value is not None:
+                comparison_rows = [
+                    item for item in comparison_rows
+                    if item[0] or any(
+                        item[3].get(column) is not None
+                        and _same_odds(item[3].get(column), odds_search_value)
+                        for column in shown_odds_columns
+                    )
+                ]
+            st.caption(
+                f"Pazar/oran araması: {len(shown_odds_columns):,} pazar sütunu · "
+                f"{len(comparison_rows):,}/{_rows_before_market_search:,} maç"
+            )
+        if market_search and not shown_odds_columns:
+            st.info("Aradığın ifadeyle eşleşen bir pazar sütunu bulunamadı.")
+
+        visible_rows = []
+        highlight_flags = []
+        for is_reference, matched, comparable, row, row_match_flags in comparison_rows:
+            row["Sıra"] = len(visible_rows) + 1
+            # Keep the metadata first, then every odds column in archive insertion order.
+            ordered = {
+                key: row.get(key)
+                for key in ["Sıra", "Tarih", "Lig", "Ev sahibi", "Deplasman",
+                            "İY Skoru", "MS Skoru", "HT/FT"]
+            }
+            for column in shown_odds_columns:
+                ordered[column] = row.get(column)
+            if reference_identity_prices:
+                ordered["Eşleşen pazar"] = row.get("Eşleşen pazar")
+                ordered["Karşılaştırılan pazar"] = row.get("Karşılaştırılan pazar")
+                ordered["Eşleşme %"] = row.get("Eşleşme %")
+                ordered["Ort. yakınlık %"] = row.get("Ort. yakınlık %")
+            visible_rows.append(ordered)
+            highlight_flags.append((is_reference, row_match_flags))
+
+        import pandas as pd
+        display_df = pd.DataFrame(visible_rows)
+        # Colour only section 05: yellow = reference row, red = cells matching the new rule.
+        # Styler is capped by pandas (styler.render.max_elements), so raise the cap and
+        # fall back to the plain table if styling still fails.
+        import numpy as np
+
+        def _match_styles(frame):
+            grid = np.full(frame.shape, "", dtype=object)
+            col_index = {name: i for i, name in enumerate(frame.columns)}
+            for pos, (flag_is_reference, flags) in enumerate(highlight_flags):
+                if pos >= len(frame):
+                    break
+                if flag_is_reference:
+                    grid[pos, :] = "background-color: #fff2cc; color: #17263b; font-weight: 700"
+                    continue
+                for column_name in flags:
+                    idx = col_index.get(column_name)
+                    if idx is not None:
+                        grid[pos, idx] = "background-color: #ffc7ce; color: #9c0006; font-weight: 700"
+            return pd.DataFrame(grid, index=frame.index, columns=frame.columns)
+
+        try:
+            try:
+                pd.set_option("styler.render.max_elements", max(262144, int(display_df.size) + 1))
+            except Exception:
+                pass
+            styled_df = display_df.style.apply(_match_styles, axis=None)
+            # Tek çağrıda tüm sütunlar: boş değer ("None"/"nan") yerine boşluk, oranlar 3 ondalıkla.
+            _cell_formats = {}
+            for _col in display_df.columns:
+                if _col in ("Eşleşme %", "Ort. yakınlık %"):
+                    _cell_formats[_col] = "{:.1%}"
+                elif _col in ("Sıra", "Eşleşen pazar", "Karşılaştırılan pazar"):
+                    _cell_formats[_col] = "{:.0f}"
+                elif display_df[_col].dtype.kind == "f":
+                    _cell_formats[_col] = "{:.3f}"
+                else:
+                    _cell_formats[_col] = "{}"
+            styled_df = styled_df.format(_cell_formats, na_rep="")
+            st.dataframe(styled_df, use_container_width=True, hide_index=True, height=560)
+        except Exception:
+            st.dataframe(display_df, use_container_width=True, hide_index=True, height=560)
 
 st.divider()
 st.markdown("#### Arşiv yönetimi")
