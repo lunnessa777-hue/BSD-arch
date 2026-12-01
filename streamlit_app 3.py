@@ -406,6 +406,52 @@ if current_markets is not None and selected_fixture:
             st.caption("Kaynak: BSD consensus. Her satır bir pazar + seçim + varsa çizgi/periyot kombinasyonudur.")
         else:
             st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
+        st.markdown("##### BSD maç analizi · arşiv")
+        _analysis_id = selected_fixture.get("id")
+        _analysis_path = backend.DATA_ROOT / "analysis" / "matches" / f"{_analysis_id}.json.gz"
+        _analysis_record = backend.read_gzip_json(_analysis_path) if _analysis_path.exists() else None
+        if not isinstance(_analysis_record, dict):
+            st.info("Bu maç için henüz BSD analiz arşivi yok. GitHub Actions içindeki 'BSD match analysis archive' iş akışı manuel çalıştırıldığında veriler burada görünür.")
+        else:
+            _sections = _analysis_record.get("sections", {})
+            _cols = st.columns(4)
+            _cols[0].metric("Veri türü", sum(1 for v in _sections.values() if isinstance(v, dict) and v.get("available")))
+            _cols[1].metric("İstatistik", "Var" if _sections.get("stats", {}).get("available") else "Yok")
+            _cols[2].metric("Kadro", "Var" if _sections.get("lineups", {}).get("available") else "Yok")
+            _cols[3].metric("BSD tahmini", "Var" if _sections.get("prediction", {}).get("available") else "Yok")
+            if _sections.get("stats", {}).get("available"):
+                _stats_payload = _sections["stats"].get("data") or {}
+                _stats_root = _stats_payload.get("stats", _stats_payload) if isinstance(_stats_payload, dict) else {}
+                _home_stats = _stats_root.get("home", {}) if isinstance(_stats_root, dict) else {}
+                _away_stats = _stats_root.get("away", {}) if isinstance(_stats_root, dict) else {}
+                def _stat_value(_side, _key):
+                    _value = _side.get(_key) if isinstance(_side, dict) else None
+                    return _value.get("actual", _value.get("value")) if isinstance(_value, dict) else _value
+                _stat_rows = []
+                for _label, _key in (("xG", "xg"), ("Topa sahip olma %", "ball_possession"), ("Toplam şut", "total_shots"), ("İsabetli şut", "shots_on_target"), ("Korner", "corner_kicks"), ("Büyük fırsat", "big_chances")):
+                    _home_value, _away_value = _stat_value(_home_stats, _key), _stat_value(_away_stats, _key)
+                    if _home_value is not None or _away_value is not None:
+                        _stat_rows.append({"İstatistik": _label, selected_fixture.get("home_team", "Ev sahibi"): _home_value, selected_fixture.get("away_team", "Deplasman"): _away_value})
+                with st.expander("Maç istatistikleri ve xG", expanded=True):
+                    if _stat_rows:
+                        st.dataframe(_stat_rows, use_container_width=True, hide_index=True)
+                    else:
+                        st.info("Bu maçta görüntülenebilir istatistik alanı bulunmuyor.")
+                    st.caption("BSD xg_estimated / estimated bayrakları xG'nin ölçülmüş mü tahmin edilmiş mi olduğunu belirtir.")
+            if _sections.get("lineups", {}).get("available"):
+                with st.expander("İlk 11 ve yedekler"):
+                    st.json(_sections["lineups"].get("data"))
+            if _sections.get("prediction", {}).get("available"):
+                with st.expander("BSD tahminleri"):
+                    st.json(_sections["prediction"].get("data"))
+                    st.caption("Bağımsız karşılaştırma kaynağıdır; bizim modellerimizin yerine geçmez.")
+            if _sections.get("incidents", {}).get("available"):
+                with st.expander("Maç olayları"):
+                    st.json(_sections["incidents"].get("data"))
+            _history_dir = backend.DATA_ROOT / "analysis" / "odds_history" / str(_analysis_id)
+            _history_files = list(_history_dir.glob("*.json.gz")) if _history_dir.exists() else []
+            st.caption(f"Oran hareket arşivi: {len(_history_files)} zaman damgalı consensus kaydı · Son güncelleme: {_analysis_record.get('updated_at_utc', 'bilinmiyor')}")
+
         st.markdown("##### Tahmin skor")
         if current_markets:
             # Cache key must include actual odds and market identities, not only
