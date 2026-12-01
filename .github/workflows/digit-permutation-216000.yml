@@ -2,6 +2,10 @@ name: Digit permutation odds matching (Fenerbahce 8-0)
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - "scripts/digit_permutation_match_216000.py"
+      - ".github/workflows/digit-permutation-216000.yml"
 
 permissions:
   contents: read
