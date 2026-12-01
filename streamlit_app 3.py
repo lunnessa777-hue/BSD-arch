@@ -458,8 +458,57 @@ if selected_fixture:
                 st.write({"Hakem": _referee, "Stat": _venue, "Ev sahibi teknik direktör": _home_coach, "Deplasman teknik direktör": _away_coach})
                 st.json(_details)
         if _sections.get("incidents", {}).get("available"):
-            with st.expander("Maç olayları · ham veri"):
-                st.json(_sections["incidents"].get("data"))
+            _incident_payload = _sections["incidents"].get("data") or {}
+            _incident_rows = _incident_payload.get("incidents", []) if isinstance(_incident_payload, dict) else []
+            if isinstance(_incident_rows, list) and _incident_rows:
+                _incident_labels = {
+                    "goal": "Gol", "penalty": "Penaltı", "own_goal": "Kendi kalesine gol",
+                    "yellow_card": "Sarı kart", "red_card": "Kırmızı kart",
+                    "yellow_red_card": "İkinci sarı / kırmızı kart",
+                    "substitution": "Oyuncu değişikliği", "var": "VAR",
+                    "injury": "Sakatlık", "period": "Devre / maç durumu",
+                }
+                def _incident_minute(item):
+                    value = item.get("minute")
+                    try:
+                        import re as _re
+                        found = _re.search(r"\\d+", str(value))
+                        return int(found.group()) if found else 999
+                    except Exception:
+                        return 999
+                _incident_rows = sorted(
+                    [item for item in _incident_rows if isinstance(item, dict)],
+                    key=_incident_minute,
+                )
+                _timeline = []
+                for _incident in _incident_rows:
+                    _raw_type = str(_incident.get("type") or "event").strip().lower()
+                    _kind = _incident_labels.get(_raw_type, _raw_type.replace("_", " ").capitalize())
+                    _minute = _incident.get("minute")
+                    _home_after = _incident.get("home_score")
+                    _away_after = _incident.get("away_score")
+                    _score_after = (
+                        f"{_home_after}–{_away_after}"
+                        if _home_after is not None and _away_after is not None else "—"
+                    )
+                    _timeline.append({
+                        "Dakika": f"{_minute}'" if _minute not in (None, "") else "—",
+                        "Olay": _kind,
+                        "Açıklama": _incident.get("text") or "—",
+                        "Skor": _score_after,
+                    })
+                with st.expander("Maç akışı · kronolojik olaylar", expanded=True):
+                    st.dataframe(
+                        _timeline,
+                        use_container_width=True,
+                        hide_index=True,
+                        height=min(420, 38 + 35 * len(_timeline)),
+                    )
+                    st.caption(f"Arşivde bulunan {len(_timeline)} olay, dakika sırasına göre listelendi.")
+                    with st.expander("Ham olay verisini görüntüle"):
+                        st.json(_incident_payload)
+            else:
+                st.caption("Bu maç için arşivde görüntülenebilir olay kaydı bulunmuyor.")
         # Current team form/squad is only valid for a future fixture. Showing
         # today's squad on an old match would leak information from after kickoff.
         if selected_fixture.get("archive_type") != "historical":
