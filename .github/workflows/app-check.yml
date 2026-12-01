@@ -40,7 +40,21 @@ jobs:
       - name: Install app dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile Python application
-        run: python -m py_compile app.py "streamlit_app 3.py" scripts/archive_football.py scripts/backtest_prediction_score_families.py
+        run: python -m py_compile app.py "streamlit_app 3.py" scripts/archive_football.py scripts/backtest_prediction_score_families.py scripts/archive_match_analysis.py
+      - name: Test offline analysis-archive safety helpers
+        run: |
+          python - <<'PY'
+          import runpy
+          from datetime import datetime, timedelta, timezone
+          module = runpy.run_path("scripts/archive_match_analysis.py", run_name="analysis_archive_test")
+          assert module["parse_remaining"]('"football";r=7213;t=52800') == 7213
+          assert module["parse_remaining"](None) is None
+          now = datetime.now(timezone.utc)
+          assert module["section_due"](None, now, 12)
+          assert not module["section_due"]({"retrieved_at_utc": now.isoformat()}, now, 12)
+          assert module["section_due"]({"retrieved_at_utc": (now - timedelta(hours=13)).isoformat()}, now, 12)
+          print("Analysis archive helper checks passed; no API requests made.")
+          PY
       - name: Verify frontend files
         run: |
           test -s "streamlit_app 3.py"
