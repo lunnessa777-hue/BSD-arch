@@ -77,14 +77,24 @@ def audit() -> dict[str, Any]:
             failures.append(f"{path.name}: {type(exc).__name__}: {exc}")
 
     team_files = sorted((ANALYSIS / "teams").glob("*.json.gz"))
+    team_shapes: dict[str, Counter[str]] = {}
+    team_retrieved: Counter[str] = Counter()
     for path in team_files:
         try:
             record = read_gzip(path)
             sections = record.get("sections", {}) if isinstance(record, dict) else {}
             if isinstance(sections, dict):
                 for name, section in sections.items():
-                    if isinstance(section, dict) and section.get("available"):
-                        team_counts[name] += 1
+                    if isinstance(section, dict):
+                        if section.get("available"):
+                            team_counts[name] += 1
+                        if section.get("retrieved_at_utc"):
+                            team_retrieved[name] += 1
+                        data = section.get("data")
+                        if data not in (None, {}, []):
+                            counter = team_shapes.setdefault(str(name), Counter())
+                            for key_path in shape(data):
+                                counter[key_path] += 1
         except Exception as exc:
             failures.append(f"{path.name}: {type(exc).__name__}: {exc}")
 
@@ -95,6 +105,11 @@ def audit() -> dict[str, Any]:
         "availability_flags_true": dict(sorted(availability_counts.items())),
         "section_counts": dict(sorted(section_counts.items())),
         "team_section_available": dict(sorted(team_counts.items())),
+        "team_section_retrieved": dict(sorted(team_retrieved.items())),
+        "team_payload_key_paths": {
+            name: [key for key, _ in counter.most_common(60)]
+            for name, counter in sorted(team_shapes.items())
+        },
         "payload_key_paths": {
             name: [key for key, _ in counter.most_common(45)]
             for name, counter in sorted(section_shapes.items())
