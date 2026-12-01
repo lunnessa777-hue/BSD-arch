@@ -5,7 +5,7 @@ Reads only the committed football archive. It never calls the BSD API.
 For each scored fixture, its opening odds are used as the query; only scored
 fixtures with a strictly earlier kickoff are eligible historical neighbours.
 
-Baseline: the production Tahmin Skor rule (exact / ±0.003, minimum 50% market
+Baseline: the production Tahmin Skor rule (relative difference <= 0.0070, minimum 50% market
 coverage, coverage-adjusted match rate ranking).
 
 Experiment: the same eligibility and per-selection matching rule, but average
@@ -26,7 +26,7 @@ from pathlib import Path
 
 import app as backend
 
-TOLERANCE = Decimal("0.003")
+TOLERANCE = Decimal("0.0070")
 MIN_COVERAGE = 0.50
 TOP_K = (1, 3, 5, 10)
 # Evenly spaced target sample keeps the walk-forward test bounded on large archives.
@@ -319,7 +319,7 @@ def main():
         f"- Testte kullanılan hedef örneklemi: {len(targets)} (arşiv tarih aralığına eşit dağıtılmış)",
         f"- Değerlendirilen hedef maç: {evaluated}",
         f"- Önceki uygun komşusu bulunmayan hedef: {skipped_no_candidates}",
-        f"- Eşleşme toleransı: ±{TOLERANCE}",
+        f"- Eşleşme toleransı: oransal {TOLERANCE} (iki yönlü)",
         "- Aday koşulu: en az %50 ortak pazar; aday maç hedef maçtan kesinlikle daha eski.",
         "- Yeni kural: her pazar ailesi (market + period) eşit ağırlıklı; aile içindeki eksik seçimler eşleşme sayılmaz.",
         "", "| Ölçüt | Mevcut yöntem | Pazar ailesi dengeli | Fark (puan) |",
