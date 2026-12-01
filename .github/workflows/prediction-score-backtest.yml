@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - "scripts/backtest_prediction_score_families.py"
+      - "scripts/test_backtest_prediction_score_families.py"
       - ".github/workflows/prediction-score-backtest.yml"
 
 permissions:
