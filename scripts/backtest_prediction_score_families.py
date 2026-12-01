@@ -21,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as backend
 
 TOLERANCES = (0.0068, 0.0070)
+# Broad empirical sweep; thresholds are relative odds differences, not odds points.
+TOLERANCE_GRID = (0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.015, 0.02, 0.03, 0.05)
 MIN_COVERAGE = 0.50
 TOP_K = (1, 3, 5, 10)
 MAX_TARGETS = max(1, int(os.environ.get("BACKTEST_MAX_TARGETS", "500")))
@@ -139,6 +141,7 @@ def compare_candidate(target, candidate):
     rel_errors, log_errors, abs_errors = [], [], []
     exact = 0
     matched = {tol: 0 for tol in TOLERANCES}
+    matched_grid = {tol: 0 for tol in TOLERANCE_GRID}
     for _, ref_price, old_price in common_pairs:
         rel = abs(float(old_price / ref_price) - 1.0)
         log_err = abs(math.log(float(old_price / ref_price)))
@@ -148,6 +151,8 @@ def compare_candidate(target, candidate):
         exact += int(old_price == ref_price)
         for tol in TOLERANCES:
             matched[tol] += int(rel <= tol)
+        for tol in TOLERANCE_GRID:
+            matched_grid[tol] += int(rel <= tol)
 
     ref_families = target["families"]
     old_families = candidate["families"]
@@ -204,6 +209,12 @@ def compare_candidate(target, candidate):
         "adjusted_pct_0070": matched[0.0070] / total * 100,
         "mean_relative_error": mean_rel,
         "mean_log_error": mean_log,
+        "relative_error_p50": sorted(rel_errors)[int(0.50 * (common - 1))],
+        "relative_error_p75": sorted(rel_errors)[int(0.75 * (common - 1))],
+        "relative_error_p90": sorted(rel_errors)[int(0.90 * (common - 1))],
+        "tolerance_match_pct_grid": {
+            f"{tol:.4f}": matched_grid[tol] / common * 100.0 for tol in TOLERANCE_GRID
+        },
         "mean_absolute_odds_difference": mean_abs,
         "family_mean_relative_error": mean_family_rel,
         "family_mean_log_error": mean_family_log,
