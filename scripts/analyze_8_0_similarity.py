@@ -6,7 +6,9 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["BSD_API_DISABLED"] = "1"
 os.environ["BSD_ARCHIVE_DIR"] = "data/football"
 import app as backend
