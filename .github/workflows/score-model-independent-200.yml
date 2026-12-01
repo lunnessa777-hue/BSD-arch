@@ -1,0 +1,48 @@
+name: Independent score model validation - latest 200 matches
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/score_model_independent_200.py"
+      - ".github/workflows/score-model-independent-200.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  independent-score-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout archived data
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Compile independent validation
+        run: python -m py_compile app.py scripts/backtest_prediction_score_families.py scripts/score_model_200.py scripts/score_model_independent_200.py
+      - name: Run independent latest-200 offline validation
+        env:
+          BACKTEST_MAX_TARGETS: "200"
+          BSD_API_KEY: ""
+        run: python scripts/score_model_independent_200.py
+      - name: Publish report
+        if: always()
+        run: |
+          if [ -f score-model-independent-200-results/summary.md ]; then
+            cat score-model-independent-200-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Independent validation did not produce a report. See logs." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload independent validation results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: independent-score-model-latest-200-results
+          path: score-model-independent-200-results/
+          if-no-files-found: warn
+          retention-days: 30
