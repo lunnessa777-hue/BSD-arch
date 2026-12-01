@@ -89,10 +89,10 @@ def rank_continuous(rows: list[dict]) -> list[dict]:
     ))
 
 
-def rank_at_tolerance(rows: list[dict], tolerance: float, total_reference: int) -> list[dict]:
+def rank_at_tolerance(rows: list[dict], tolerance: float, total_reference: int,
+                      continuous_tiebreak: bool = False) -> list[dict]:
     ranked = []
     for row in rows:
-        # Store matched count using the full per-market error vector in production.
         errors = row.get("_relative_errors", [])
         matched = sum(error <= tolerance for error in errors)
         common = row["common"]
@@ -101,10 +101,18 @@ def rank_at_tolerance(rows: list[dict], tolerance: float, total_reference: int) 
         item["match_pct"] = matched / common * 100
         item["adjusted_match_pct"] = matched / total_reference * 100
         ranked.append(item)
-    return sorted(ranked, key=lambda x: (
-        x["adjusted_match_pct"], x["match_pct"], -x["mean_relative_error"],
-        x["exact"], x["common"], str(x.get("date") or "")
-    ), reverse=True)
+    if continuous_tiebreak:
+        key = lambda x: (
+            x["adjusted_match_pct"], x["match_pct"], -x["mean_relative_error"],
+            x["exact"], x["common"], str(x.get("date") or "")
+        )
+    else:
+        # Exact replica of the current Streamlit tie-break order.
+        key = lambda x: (
+            x["adjusted_match_pct"], x["match_pct"], x["exact"],
+            x["common"], str(x.get("date") or "")
+        )
+    return sorted(ranked, key=key, reverse=True)
 
 
 def build_candidate_rows(history: list[dict], reference: dict[str, Decimal], target_id: str,
@@ -165,14 +173,17 @@ def run_analysis() -> dict:
     continuous = rank_continuous(rows)
     threshold_results = []
     for tolerance in TOLERANCES:
-        ranked = rank_at_tolerance(rows, tolerance, len(reference))
-        top_two = ranked[:2]
+        legacy = rank_at_tolerance(rows, tolerance, len(reference), continuous_tiebreak=False)[:2]
+        improved = rank_at_tolerance(rows, tolerance, len(reference), continuous_tiebreak=True)[:2]
         threshold_results.append({
             "tolerance": tolerance,
             "tolerance_pct": round(tolerance * 100, 4),
-            "top_two": top_two,
-            "both_top_two_are_1_1": len(top_two) == 2 and all(x["score"] == "1-1" for x in top_two),
-            "one_top_two_is_1_1": any(x["score"] == "1-1" for x in top_two),
+            "legacy_top_two": legacy,
+            "continuous_top_two": improved,
+            "legacy_both_are_1_1": len(legacy) == 2 and all(x["score"] == "1-1" for x in legacy),
+            "continuous_both_are_1_1": len(improved) == 2 and all(x["score"] == "1-1" for x in improved),
+            "legacy_has_1_1": any(x["score"] == "1-1" for x in legacy),
+            "continuous_has_1_1": any(x["score"] == "1-1" for x in improved),
         })
 
     result = {
@@ -227,24 +238,24 @@ def run_analysis() -> dict:
             f"{row['home_team']} - {row['away_team']} |"
         )
     lines += ["", "## Tolerans taraması", "",
-              "| Tolerans | İlk iki skor | İkisinin de 1-1 olması | İlk ikide 1-1 var mı? |",
-              "|---:|---|---|---|"]
+              "| Tolerans | Mevcut sıralama ilk iki | Sürekli fark bağlayıcılı ilk iki |",
+              "|---:|---|---|"]
     for item in threshold_results:
-        scores = ", ".join(x["score"] for x in item["top_two"]) or "—"
-        lines.append(
-            f"| %{item['tolerance_pct']:.4f} | {scores} | "
-            f"{'Evet' if item['both_top_two_are_1_1'] else 'Hayır'} | "
-            f"{'Evet' if item['one_top_two_is_1_1'] else 'Hayır'} |"
-        )
+        legacy_scores = ", ".join(x["score"] for x in item["legacy_top_two"]) or "—"
+        continuous_scores = ", ".join(x["score"] for x in item["continuous_top_two"]) or "—"
+        lines.append(f"| %{item['tolerance_pct']:.4f} | {legacy_scores} | {continuous_scores} |")
     lines += ["", "## Yöntem notu", "", result["method_note"], ""]
     (OUT_DIR / "report.md").write_text("\n".join(lines), encoding="utf-8")
     print(json.dumps({
         "target": result["target"],
         "candidate_count": len(rows),
         "continuous_top_two": result["continuous_distance_top_20"][:2],
-        "current_tolerance_top_two": next(x["top_two"] for x in threshold_results if x["tolerance"] == CURRENT_TOLERANCE),
+        "current_tolerance_legacy_top_two": next(x["legacy_top_two"] for x in threshold_results if x["tolerance"] == CURRENT_TOLERANCE),
+        "current_tolerance_continuous_top_two": next(x["continuous_top_two"] for x in threshold_results if x["tolerance"] == CURRENT_TOLERANCE),
         "tolerance_grid": [
-            {k: v for k, v in x.items() if k != "top_two"} | {"top_two_scores": [y["score"] for y in x["top_two"]]}
+            {k: v for k, v in x.items() if k not in ("legacy_top_two", "continuous_top_two")}
+            | {"legacy_scores": [y["score"] for y in x["legacy_top_two"]],
+               "continuous_scores": [y["score"] for y in x["continuous_top_two"]]}
             for x in threshold_results
         ],
         "report": "reports/prediction_tolerance/report.md",
