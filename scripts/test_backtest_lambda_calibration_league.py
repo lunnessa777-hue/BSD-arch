@@ -14,7 +14,7 @@ class LeagueCalibrationTests(unittest.TestCase):
         league_fit = (1.0, 0.3)
         pred, used = _predict(2.0, global_fit, league_fit, 50, min_train=50, shrinkage=100)
         self.assertTrue(used)
-        self.assertAlmostEqual(pred, 0.8 + (2.0 * 0.5) * (2/3) + (1.0 + 2.0*0.3) * (1/3))
+        self.assertAlmostEqual(pred, (0.8 + 0.5 * 2.0) * (2/3) + (1.0 + 0.3 * 2.0) * (1/3))
         pred2, used2 = _predict(2.0, global_fit, league_fit, 49, min_train=50, shrinkage=100)
         self.assertFalse(used2)
         self.assertAlmostEqual(pred2, 1.8)
@@ -34,10 +34,6 @@ class LeagueCalibrationTests(unittest.TestCase):
         self.assertEqual(len(result["folds"]), 3)
         for fold in result["folds"]:
             self.assertLess(fold["train_end"], fold["test_start"])
-            self.assertEqual(fold["train_n"] + fold["test_n"], 2 * (
-                len([r for r in rows if r["kickoff"] <= fold["test_end"]])
-                - len([r for r in rows if r["kickoff"] <= fold["train_end"]])
-            ) + fold["train_n"]) if False else None
         self.assertEqual(result["aggregate_out_of_fold"]["home"]["league"]["n"], 12)
         self.assertEqual(result["aggregate_out_of_fold"]["away"]["global"]["n"], 12)
 
