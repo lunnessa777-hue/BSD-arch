@@ -594,28 +594,24 @@ if current_markets is not None and selected_fixture:
             st.caption("Kaynak: BSD consensus. Her satır bir pazar + seçim + varsa çizgi/periyot kombinasyonudur.")
         else:
             st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
-        st.markdown("##### Tahmin skor")
+        st.markdown("##### Tahmin skor · dört formülün karşılaştırması")
         if current_markets:
             _prediction_methods = {
                 "raw_relative": "Mevcut · raw_relative",
-                "family_relative": "Family Relative · aile dengeli göreli fark",
-                "family_js": "Family JS · Jensen–Shannon",
+                "family_relative": "Family Relative",
+                "family_js": "Family JS",
                 "family_js_penalty": "Family JS + kapsama cezası",
             }
-            _selected_prediction_method = st.selectbox(
-                "Tahmin Skor sıralama formülü",
-                options=list(_prediction_methods),
-                format_func=lambda value: _prediction_methods[value],
-                key="prediction_score_method",
-            )
             _method_descriptions = {
-                "raw_relative": "Mevcut yöntem: ortak pazar seçimlerindeki ortalama mutlak göreli oran farkını en aza indirir.",
-                "family_relative": "Market + periyot + çizgi ailelerini eşit ağırlıklandırır; her aile içindeki ortak seçimlerin ortalama göreli farkını kullanır.",
-                "family_js": "Her ailede ortak seçimlerin ters oranlardan türetilen normalize olasılık dağılımlarını Jensen–Shannon uzaklığıyla karşılaştırır.",
-                "family_js_penalty": "Family JS uzaklığına eksik aile kapsaması (%10) ve eksik pazar seçimi kapsaması (%5) cezası ekler.",
+                "raw_relative": "Ortak pazar seçimlerindeki ortalama mutlak göreli oran farkı.",
+                "family_relative": "Pazar + periyot + çizgi ailelerini eşit ağırlıklandıran göreli fark.",
+                "family_js": "Aile bazında normalize ters-oran dağılımlarının Jensen–Shannon uzaklığı.",
+                "family_js_penalty": "Family JS uzaklığına eksik aile (%10) ve pazar seçimi (%5) kapsama cezası.",
             }
-            st.caption(_method_descriptions[_selected_prediction_method])
-            # Cache key includes fixture, actual odds, date and selected formula.
+            st.caption(
+                "Dört formülün her biri kendi sıralamasına göre en yakın iki geçmiş maçı aynı tabloda gösterir. "
+                "Geçmiş skorlar sıralamaya dahil edilmez; yalnızca benzer maçın gerçekleşmiş sonucudur."
+            )
             _market_fingerprint = tuple(sorted(
                 (str(identity), str(_odds_decimal(item.get("price"))))
                 for identity, item in current_markets.items()
@@ -626,19 +622,24 @@ if current_markets is not None and selected_fixture:
                 PREDICTION_TOLERANCE,
                 PREDICTION_MIN_COVERAGE,
                 str(selected_fixture.get("date") or ""),
-                _selected_prediction_method,
-                "selectable-odds-only-family-formulas+strict-pre-match-v1",
+                tuple(_prediction_methods),
+                "all-four-formulas-top-two+strict-pre-match-v1",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
-                st.session_state["prediction_cache"] = _predict_scores(
-                    current_markets,
-                    exclude_event_id=selected_fixture.get("id"),
-                    target_date=selected_fixture.get("date"),
-                    method=_selected_prediction_method,
-                )
+                _results_by_method = {}
+                for _method in _prediction_methods:
+                    _results_by_method[_method] = _predict_scores(
+                        current_markets,
+                        exclude_event_id=selected_fixture.get("id"),
+                        target_date=selected_fixture.get("date"),
+                        method=_method,
+                    )
+                st.session_state["prediction_cache"] = _results_by_method
                 st.session_state["prediction_cache_key"] = _predict_key
-            _all_matches = st.session_state.get("prediction_cache") or []
-            _top_matches = _all_matches[:2]
+            _results_by_method = st.session_state.get("prediction_cache") or {}
+            # Keep the existing score-distribution panel anchored to the baseline
+            # raw-relative ranking; the comparison table above shows all four methods.
+            _all_matches = _results_by_method.get("raw_relative") or []
 
             def _goal_text(value):
                 try:
@@ -646,53 +647,45 @@ if current_markets is not None and selected_fixture:
                 except (TypeError, ValueError):
                     return "?"
 
-            if not _top_matches:
-                st.info("Yeterli ortak pazarı olan, skoru bilinen geçmiş maç bulunamadı.")
+            _comparison_rows = []
+            for _method, _label in _prediction_methods.items():
+                _method_matches = (_results_by_method.get(_method) or [])[:2]
+                for _rank, _candidate in enumerate(_method_matches, start=1):
+                    _entry = _candidate["entry"]
+                    if _method == "raw_relative":
+                        _formula_distance = f"%{_candidate['mean_relative_difference'] * 100:.3f}"
+                    elif _method == "family_relative":
+                        _value = _candidate["family_mean_relative_difference"]
+                        _formula_distance = f"%{_value * 100:.3f}" if _value != float("inf") else "—"
+                    elif _method == "family_js":
+                        _value = _candidate["family_js_distance"]
+                        _formula_distance = f"{_value:.4f}" if _value != float("inf") else "—"
+                    else:
+                        _value = _candidate["family_js_penalty_score"]
+                        _formula_distance = f"{_value:.4f}" if _value != float("inf") else "—"
+                    _comparison_rows.append({
+                        "Formül": _label,
+                        "Sıra": _rank,
+                        "Tahmin skor": f"{_goal_text(_entry.get('home_score'))}–{_goal_text(_entry.get('away_score'))}",
+                        "Formül uzaklığı": _formula_distance,
+                        "Eşleşme %": f"{_candidate['pct']:.1f}%",
+                        "Pazar kapsama %": f"{_candidate['coverage']:.1f}%",
+                        "Düzeltilmiş eşleşme %": f"{_candidate['adjusted_pct']:.1f}%",
+                        f"%{PREDICTION_TOLERANCE * 100:.2f} tolerans içindeki seçim": f"{_candidate['within']}/{_candidate['common']}",
+                        "Geçmiş karşılaşma": f"{_entry.get('home_team') or '—'} – {_entry.get('away_team') or '—'}",
+                        "Tarih": _entry.get("date") or "—",
+                        "Lig": _league_label(_entry) or "—",
+                    })
+            if not _comparison_rows:
+                st.info("Dört formülde de yeterli ortak pazarı olan, skoru bilinen geçmiş maç bulunamadı.")
             else:
-                _score_cols = st.columns(len(_top_matches))
-                for _idx, (_col, _cand) in enumerate(zip(_score_cols, _top_matches), start=1):
-                    _entry = _cand["entry"]
-                    _col.metric(
-                        f"Tahmin skor {_idx}" + (" (en yakın oran profili)" if _idx == 1 else ""),
-                        f"{_goal_text(_entry.get('home_score'))}–{_goal_text(_entry.get('away_score'))}",
-                    )
-                st.dataframe(
-                    [
-                        {
-                            "Sıra": _idx,
-                            "Tahmin skor": f"{_goal_text(_c['entry'].get('home_score'))}–{_goal_text(_c['entry'].get('away_score'))}",
-                            "Eşleşme %": f"{_c['pct']:.1f}%",
-                            "Pazar kapsama %": f"{_c['coverage']:.1f}%",
-                            "Düzeltilmiş eşleşme %": f"{_c['adjusted_pct']:.1f}%",
-                            "Ort. göreli oran farkı": f"%{_c['mean_relative_difference'] * 100:.3f}",
-                            "Aile kapsama %": f"{_c['family_coverage']:.1f}%",
-                            "Aile göreli farkı": (
-                                f"%{_c['family_mean_relative_difference'] * 100:.3f}"
-                                if _c["family_mean_relative_difference"] != float("inf") else "—"
-                            ),
-                            "JS uzaklığı": (
-                                f"{_c['family_js_distance']:.4f}"
-                                if _c["family_js_distance"] != float("inf") else "—"
-                            ),
-                            "JS aile kapsama %": f"{_c['js_family_coverage']:.1f}%",
-                            "JS + ceza skoru": (
-                                f"{_c['family_js_penalty_score']:.4f}"
-                                if _c["family_js_penalty_score"] != float("inf") else "—"
-                            ),
-                            "Ort. mutlak oran farkı": f"{_c['mean_absolute_odds_difference']:.3f}",
-                            "Tam oran": _c["exact"],
-                            f"%{PREDICTION_TOLERANCE * 100:.2f} oransal tolerans içinde": _c["within"],
-                            "Eşleşen pazar": _c["matched"],
-                            "Ortak pazar": _c["common"],
-                            "Ev sahibi": _c["entry"].get("home_team") or "—",
-                            "Deplasman": _c["entry"].get("away_team") or "—",
-                            "Tarih": _c["entry"].get("date") or "—",
-                            "Lig": _league_label(_c["entry"]) or "—",
-                        }
-                        for _idx, _c in enumerate(_top_matches, start=1)
-                    ],
-                    use_container_width=True,
-                    hide_index=True,
+                st.dataframe(_comparison_rows, use_container_width=True, hide_index=True)
+                st.caption(
+                    "Formül uzaklığı sütununda düşük değer daha iyi sıralama uyumunu ifade eder; "
+                    "raw_relative ve Family Relative yüzde fark, JS sütunları uzaklık skorudur. "
+                    "Tolerans oran eşleşmesini ölçer, adayların sıralamasını değiştirmez. "
+                    + " ".join(f"{label}: {description}" for key, label in _prediction_methods.items()
+                               for description in [_method_descriptions[key]])
                 )
                 st.markdown("##### Maçtan önceki günlerdeki benzer maçların skor dağılımı")
                 from datetime import date as _date_type, datetime as _datetime_type, timedelta as _timedelta
