@@ -371,6 +371,99 @@ def historical_index() -> tuple[dict, dict]:
     for matches in index.values(): matches.sort(key=lambda x: str(x.get("date") or ""), reverse=True)
     return index, stats
 
+
+def pre_match_expected_goals(home_team: str, away_team: str, fixture_date: Any, last_n: int = 5) -> dict:
+    """Estimate pre-match home/away goal rates from prior home/away results only."""
+    from datetime import datetime
+
+    def _parse_dt(value):
+        if value is None:
+            return None
+        text = str(value).strip().replace("Z", "+00:00")
+        try:
+            return datetime.fromisoformat(text)
+        except ValueError:
+            return None
+
+    cutoff = _parse_dt(fixture_date)
+    if cutoff is None or not home_team or not away_team or not DATA_ROOT.exists():
+        return {"home_lambda": None, "away_lambda": None, "home_sample": 0, "away_sample": 0,
+                "home_matches": [], "away_matches": []}
+
+    home_key, away_key = norm_name(home_team), norm_name(away_team)
+    prior_home, prior_away, seen = [], [], set()
+    finished_statuses = {"finished", "complete", "completed", "ended", "ft", "full_time"}
+
+    for event_file in sorted(DATA_ROOT.rglob("events.json.gz")):
+        events = read_gzip_json(event_file)
+        if not isinstance(events, list):
+            continue
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            event_id = get_value(event, "id", "event_id")
+            if event_id is None or str(event_id) in seen:
+                continue
+            seen.add(str(event_id))
+            event_date = get_value(event, "event_date", "date", "kickoff_at")
+            match_dt = _parse_dt(event_date)
+            if match_dt is None:
+                continue
+            # Normalize timezone awareness before strict chronological comparison.
+            if cutoff.tzinfo is None and match_dt.tzinfo is not None:
+                cutoff_cmp = cutoff.replace(tzinfo=match_dt.tzinfo)
+                match_cmp = match_dt
+            elif cutoff.tzinfo is not None and match_dt.tzinfo is None:
+                cutoff_cmp = cutoff
+                match_cmp = match_dt.replace(tzinfo=cutoff.tzinfo)
+            else:
+                cutoff_cmp, match_cmp = cutoff, match_dt
+            if match_cmp >= cutoff_cmp:
+                continue
+            status = str(get_value(event, "status", "event_status") or "").strip().lower()
+            if status not in finished_statuses:
+                continue
+            scored_home, scored_away = score_pair(event, "ft")
+            try:
+                scored_home, scored_away = int(scored_home), int(scored_away)
+            except (TypeError, ValueError):
+                continue
+            match_home, match_away = event_sides(event)
+            row = {
+                "event_id": str(event_id), "date": event_date,
+                "home_team": match_home, "away_team": match_away,
+                "home_score": scored_home, "away_score": scored_away,
+                "_sort": match_cmp,
+            }
+            if norm_name(match_home) == home_key:
+                prior_home.append(row)
+            if norm_name(match_away) == away_key:
+                prior_away.append(row)
+
+    prior_home.sort(key=lambda row: row["_sort"], reverse=True)
+    prior_away.sort(key=lambda row: row["_sort"], reverse=True)
+    home_matches = prior_home[:max(1, int(last_n))]
+    away_matches = prior_away[:max(1, int(last_n))]
+    if not home_matches or not away_matches:
+        return {"home_lambda": None, "away_lambda": None,
+                "home_sample": len(home_matches), "away_sample": len(away_matches),
+                "home_matches": [{k:v for k,v in m.items() if k != "_sort"} for m in home_matches],
+                "away_matches": [{k:v for k,v in m.items() if k != "_sort"} for m in away_matches]}
+
+    home_scored_avg = sum(m["home_score"] for m in home_matches) / len(home_matches)
+    home_conceded_avg = sum(m["away_score"] for m in home_matches) / len(home_matches)
+    away_scored_avg = sum(m["away_score"] for m in away_matches) / len(away_matches)
+    away_conceded_avg = sum(m["home_score"] for m in away_matches) / len(away_matches)
+    return {
+        "home_lambda": (home_scored_avg + away_conceded_avg) / 2,
+        "away_lambda": (away_scored_avg + home_conceded_avg) / 2,
+        "home_sample": len(home_matches), "away_sample": len(away_matches),
+        "home_scored_avg": home_scored_avg, "home_conceded_avg": home_conceded_avg,
+        "away_scored_avg": away_scored_avg, "away_conceded_avg": away_conceded_avg,
+        "home_matches": [{k:v for k,v in m.items() if k != "_sort"} for m in home_matches],
+        "away_matches": [{k:v for k,v in m.items() if k != "_sort"} for m in away_matches],
+    }
+
 @app.get("/")
 def home(): return render_template("index.html")
 
