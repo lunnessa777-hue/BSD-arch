@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from scripts.backtest_prediction_score_families import (
+from backtest_prediction_score_families import (
     compare_candidate, js_distance, market_family, rank_candidates,
 )
 
