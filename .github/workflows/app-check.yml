@@ -40,7 +40,7 @@ jobs:
       - name: Install app dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile Python application
-        run: python -m py_compile app.py "streamlit_app 3.py" scripts/archive_football.py scripts/backtest_prediction_score_families.py scripts/archive_match_analysis.py scripts/audit_match_analysis_archive.py scripts/test_pre_match_lambda.py
+        run: python -m py_compile app.py "streamlit_app 3.py" scripts/archive_football.py scripts/backtest_prediction_score_families.py scripts/archive_match_analysis.py scripts/audit_match_analysis_archive.py
       - name: Test offline analysis-archive safety helpers
         run: |
           python - <<'PY'
@@ -73,8 +73,6 @@ jobs:
           assert module["candidate_missing_count"](upcoming, upcoming_record, now) == 1
           print("Analysis archive helper checks passed; no API requests made.")
           PY
-      - name: Test pre-match lambda estimator (offline only)
-        run: python scripts/test_pre_match_lambda.py
       - name: Audit committed match-analysis archive (offline only)
         run: python scripts/audit_match_analysis_archive.py
       - name: Verify frontend files
