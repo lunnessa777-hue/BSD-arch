@@ -268,6 +268,16 @@ def run_analysis() -> dict:
             f"%{row['coverage_pct']:.1f} | {row['exact']} | {row['date']} | "
             f"{row['home_team']} - {row['away_team']} |"
         )
+    one_one_rows = [row for row in continuous if row["score"] == "1-1"][:10]
+    lines += ["", "## En yakın 1-1 biten tarihsel maçlar", "",
+              "| Sıra (1-1 adayları içinde) | Ortalama göreli fark | Ortak pazar | Kapsama | Tam oran | Tarih | Maç |",
+              "|---:|---:|---:|---:|---:|---|---|"]
+    for i, row in enumerate(one_one_rows, 1):
+        lines.append(
+            f"| {i} | %{row['mean_relative_error']*100:.4f} | {row['common']} | "
+            f"%{row['coverage_pct']:.1f} | {row['exact']} | {row['date']} | "
+            f"{row['home_team']} - {row['away_team']} |"
+        )
     lines += ["", "## Tolerans taraması", "",
               "| Tolerans | Mevcut sıralama ilk iki | Sürekli fark bağlayıcılı ilk iki |",
               "|---:|---|---|"]
@@ -281,6 +291,8 @@ def run_analysis() -> dict:
         "target": result["target"],
         "candidate_count": len(rows),
         "continuous_top_two": result["continuous_distance_top_20"][:2],
+        "continuous_top_ten": result["continuous_distance_top_20"][:10],
+        "nearest_one_one_candidates": result["one_one_candidates_by_continuous_distance"][:10],
         "current_tolerance_legacy_top_two": next(x["legacy_top_two"] for x in threshold_results if x["tolerance"] == CURRENT_TOLERANCE),
         "current_tolerance_continuous_top_two": next(x["continuous_top_two"] for x in threshold_results if x["tolerance"] == CURRENT_TOLERANCE),
         "tolerance_grid": [
