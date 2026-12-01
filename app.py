@@ -372,6 +372,8 @@ def historical_index() -> tuple[dict, dict]:
     return index, stats
 
 
+
+@app.get("/")
 def home(): return render_template("index.html")
 
 @app.get("/api/fixtures")
