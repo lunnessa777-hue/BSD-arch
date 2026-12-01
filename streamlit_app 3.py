@@ -553,6 +553,52 @@ if current_markets is not None and selected_fixture:
                 else:
                     st.caption("Henüz aynı pazar/seçim için iki farklı zamanlı oran gözlemi yok.")
 
+        # Compact, schema-verified match intelligence summary.
+        if isinstance(_analysis_record, dict):
+            _verified_sections = _analysis_record.get("sections", {})
+            _verified_stats = (_verified_sections.get("stats") or {}).get("data") or {}
+            _verified_stats_root = _verified_stats.get("stats", _verified_stats) if isinstance(_verified_stats, dict) else {}
+            _verified_home = _verified_stats_root.get("home", {}) if isinstance(_verified_stats_root, dict) else {}
+            _verified_away = _verified_stats_root.get("away", {}) if isinstance(_verified_stats_root, dict) else {}
+            _verified_prediction = (_verified_sections.get("prediction") or {}).get("data") or {}
+            _verified_markets = _verified_prediction.get("markets", {}) if isinstance(_verified_prediction, dict) else {}
+            _verified_result = _verified_markets.get("match_result", {}) if isinstance(_verified_markets, dict) else {}
+            _verified_xg = _verified_markets.get("expected_goals", {}) if isinstance(_verified_markets, dict) else {}
+            _verified_model = _verified_prediction.get("model", {}) if isinstance(_verified_prediction, dict) else {}
+            _verified_lineups = (_verified_sections.get("lineups") or {}).get("data") or {}
+            _verified_lineup_root = _verified_lineups.get("lineups", {}) if isinstance(_verified_lineups, dict) else {}
+            _verified_has_summary = bool(_verified_stats or _verified_markets or _verified_lineup_root)
+            if _verified_has_summary:
+                with st.expander("Maç istihbaratı · doğrulanmış alanlardan özet", expanded=True):
+                    _summary_cols = st.columns(4)
+                    _summary_cols[0].metric("BSD ev sahibi olasılığı", f"{float(_verified_result['prob_home']):.1f}%" if isinstance(_verified_result, dict) and isinstance(_verified_result.get("prob_home"), (int, float)) else "—")
+                    _summary_cols[1].metric("BSD beraberlik olasılığı", f"{float(_verified_result['prob_draw']):.1f}%" if isinstance(_verified_result, dict) and isinstance(_verified_result.get("prob_draw"), (int, float)) else "—")
+                    _summary_cols[2].metric("BSD deplasman olasılığı", f"{float(_verified_result['prob_away']):.1f}%" if isinstance(_verified_result, dict) and isinstance(_verified_result.get("prob_away"), (int, float)) else "—")
+                    _summary_cols[3].metric("Model güveni", str(_verified_model.get("confidence", "—")) if isinstance(_verified_model, dict) else "—")
+                    if isinstance(_verified_xg, dict) and (_verified_xg.get("home") is not None or _verified_xg.get("away") is not None):
+                        st.caption(f"BSD beklenen gol: {selected_fixture.get('home_team', 'Ev sahibi')} {_verified_xg.get('home', '—')} – {_verified_xg.get('away', '—')} {selected_fixture.get('away_team', 'Deplasman')}")
+                    _quick_stats = []
+                    for _quick_label, _quick_key in (("xG", "xg"), ("Toplam şut", "total_shots"), ("İsabetli şut", "shots_on_target"), ("Topa sahip olma %", "ball_possession"), ("Korner", "corner_kicks")):
+                        _hv = _verified_home.get(_quick_key) if isinstance(_verified_home, dict) else None
+                        _av = _verified_away.get(_quick_key) if isinstance(_verified_away, dict) else None
+                        if isinstance(_hv, dict):
+                            _hv = _hv.get("actual", _hv.get("value", _hv.get("estimated")))
+                        if isinstance(_av, dict):
+                            _av = _av.get("actual", _av.get("value", _av.get("estimated")))
+                        if _hv is not None or _av is not None:
+                            _quick_stats.append({"İstatistik": _quick_label, selected_fixture.get("home_team", "Ev sahibi"): _hv, selected_fixture.get("away_team", "Deplasman"): _av})
+                    if _quick_stats:
+                        st.dataframe(_quick_stats, use_container_width=True, hide_index=True)
+                    if isinstance(_verified_lineup_root, dict):
+                        _formations = []
+                        for _side, _side_label in (("home", selected_fixture.get("home_team", "Ev sahibi")), ("away", selected_fixture.get("away_team", "Deplasman"))):
+                            _side_lineup = _verified_lineup_root.get(_side, {})
+                            if isinstance(_side_lineup, dict):
+                                _formations.append({"Takım": _side_label, "Diziliş": _side_lineup.get("formation", "—"), "Oyuncu": len(_side_lineup.get("players", [])) if isinstance(_side_lineup.get("players"), list) else 0, "Yedek": len(_side_lineup.get("substitutes", [])) if isinstance(_side_lineup.get("substitutes"), list) else 0})
+                        if _formations:
+                            st.dataframe(_formations, use_container_width=True, hide_index=True)
+                    st.caption("Olasılıklar BSD tahmin kaynağına aittir; garanti veya bağımsız model çıktısı değildir.")
+
         st.markdown("##### Tahmin skor")
         if current_markets:
             # Cache key must include actual odds and market identities, not only
