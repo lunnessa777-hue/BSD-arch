@@ -306,16 +306,57 @@ def _odds_decimal(price):
         return None
 
 
-def _predict_scores(current_markets, exclude_event_id=None, target_date=None):
-    """Rank archived analogues by continuous odds distance, using only pre-match data.
+def _prediction_market_family(identity):
+    """Match the backtest family definition: market + period + line."""
+    import json
 
-    The 0.68% tolerance remains a diagnostic count, not the primary ranking
-    criterion. Primary rank is the smallest mean relative odds difference across
-    shared markets, with coverage and exact matches as tie-breakers.
+    try:
+        parts = json.loads(identity)
+        if isinstance(parts, list) and len(parts) >= 5:
+            family = (
+                str(parts[0]).strip().lower(),
+                str(parts[1]).strip().lower(),
+                str(parts[2]).strip().lower(),
+            )
+            outcome = f"{parts[3]}|{parts[4]}"
+            return family, outcome
+    except (TypeError, ValueError, json.JSONDecodeError):
+        pass
+    return ("unknown", "unknown", "unknown"), str(identity)
+
+
+def _prediction_js_distance(p, q):
+    """Square-root Jensen-Shannon divergence normalized to [0, 1]."""
+    from math import log, sqrt
+
+    p_sum, q_sum = sum(p), sum(q)
+    if p_sum <= 0 or q_sum <= 0 or len(p) != len(q):
+        return None
+    eps = 1e-15
+    p = [max(eps, value / p_sum) for value in p]
+    q = [max(eps, value / q_sum) for value in q]
+    middle = [(a + b) / 2 for a, b in zip(p, q)]
+    divergence = (
+        sum(a * log(a / m) for a, m in zip(p, middle))
+        + sum(b * log(b / m) for b, m in zip(q, middle))
+    ) / (2 * log(2))
+    return sqrt(max(0.0, divergence))
+
+
+def _predict_scores(current_markets, exclude_event_id=None, target_date=None, method="raw_relative"):
+    """Rank archived analogues with a selectable odds-only formula.
+
+    Historical scores are never used in ranking. Candidate kickoff must be
+    strictly earlier than the selected fixture. Formula definitions mirror
+    scripts/backtest_prediction_score_families.py; symmetric_log is excluded.
     """
     from math import ceil
     from datetime import datetime, timezone
     from decimal import Decimal
+
+    allowed_methods = {"raw_relative", "family_relative", "family_js", "family_js_penalty"}
+    if method not in allowed_methods:
+        method = "raw_relative"
 
     def _parse_dt(value):
         if value in (None, ""):
@@ -343,22 +384,35 @@ def _predict_scores(current_markets, exclude_event_id=None, target_date=None):
     if not total:
         return []
     min_common = max(1, ceil(total * PREDICTION_MIN_COVERAGE))
+
+    reference_families = {}
+    for identity, price in reference.items():
+        family, outcome = _prediction_market_family(identity)
+        reference_families.setdefault(family, {})[outcome] = price
+
     candidates = []
     for entry in history:
         if exclude_event_id is not None and str(entry.get("event_id")) == str(exclude_event_id):
             continue
-        if cutoff is not None:
-            candidate_date = _parse_dt(entry.get("date"))
-            # A retrospective fixture may only use matches that had finished
-            # before its kickoff; unknown or same/later timestamps are excluded.
-            if candidate_date is None or candidate_date >= cutoff:
-                continue
+        candidate_date = _parse_dt(entry.get("date"))
+        # Only matches completed strictly before the target kickoff are eligible.
+        if candidate_date is None or candidate_date >= cutoff:
+            continue
         if entry.get("home_score") is None or entry.get("away_score") is None:
             continue
+
         old = entry["markets"]
         common = exact = within = matched = 0
         relative_differences = []
         absolute_differences = []
+        old_families = {}
+        for identity, item in old.items():
+            price = _odds_decimal(item.get("price"))
+            if price is None:
+                continue
+            family, outcome = _prediction_market_family(identity)
+            old_families.setdefault(family, {})[outcome] = price
+
         for identity, ref_price in reference.items():
             previous = old.get(identity)
             if previous is None:
@@ -380,6 +434,33 @@ def _predict_scores(current_markets, exclude_event_id=None, target_date=None):
                 matched += 1
         if common < min_common:
             continue
+
+        family_relative_scores = []
+        family_js_scores = []
+        family_hits = 0
+        for family, ref_outcomes in reference_families.items():
+            old_outcomes = old_families.get(family, {})
+            shared = sorted(set(ref_outcomes) & set(old_outcomes))
+            if not shared:
+                continue
+            family_hits += 1
+            rels = [
+                abs(float(old_outcomes[outcome] / ref_outcomes[outcome]) - 1.0)
+                for outcome in shared
+            ]
+            family_relative_scores.append(sum(rels) / len(rels))
+            # JS compares normalized inverse-odds vectors only when at least
+            # two outcomes are shared within the same market family.
+            if len(shared) >= 2:
+                p = [1.0 / float(ref_outcomes[outcome]) for outcome in shared]
+                q = [1.0 / float(old_outcomes[outcome]) for outcome in shared]
+                distance = _prediction_js_distance(p, q)
+                if distance is not None:
+                    family_js_scores.append(distance)
+
+        family_count = len(reference_families)
+        family_coverage = family_hits / family_count if family_count else 0.0
+        js_family_coverage = len(family_js_scores) / family_count if family_count else 0.0
         coverage = common / total * 100.0
         raw_pct = matched / common * 100.0
         adjusted_pct = matched / total * 100.0
@@ -387,6 +468,14 @@ def _predict_scores(current_markets, exclude_event_id=None, target_date=None):
         median_relative = (
             sorted_relative[common // 2] if common % 2
             else (sorted_relative[common // 2 - 1] + sorted_relative[common // 2]) / 2
+        )
+        mean_family_relative = (
+            sum(family_relative_scores) / len(family_relative_scores)
+            if family_relative_scores else float("inf")
+        )
+        mean_family_js = (
+            sum(family_js_scores) / len(family_js_scores)
+            if family_js_scores else float("inf")
         )
         candidates.append({
             "pct": raw_pct,
@@ -399,14 +488,39 @@ def _predict_scores(current_markets, exclude_event_id=None, target_date=None):
             "mean_relative_difference": sum(relative_differences) / common,
             "median_relative_difference": median_relative,
             "mean_absolute_odds_difference": sum(absolute_differences) / common,
+            "family_coverage": family_coverage * 100.0,
+            "js_family_coverage": js_family_coverage * 100.0,
+            "family_mean_relative_difference": mean_family_relative,
+            "family_js_distance": mean_family_js,
+            "family_js_penalty_score": (
+                mean_family_js
+                + 0.10 * (1.0 - js_family_coverage)
+                + 0.05 * (1.0 - common / total)
+            ),
             "entry": entry,
         })
-    # Stable date tie-break: newest eligible historical match first.
+
+    # Match the backtest ranking keys; scores are not referenced.
     candidates.sort(key=lambda c: str(c["entry"].get("date") or ""), reverse=True)
-    candidates.sort(key=lambda c: (
-        c["mean_relative_difference"], -c["coverage"], -c["exact"], -c["common"]
-    ))
-    # Keep all analogues; the UI displays the two closest and a nearest-K score distribution.
+    if method == "family_relative":
+        candidates.sort(key=lambda c: (
+            c["family_mean_relative_difference"], -c["family_coverage"],
+            -c["coverage"], -c["exact"], -c["common"]
+        ))
+    elif method == "family_js":
+        candidates.sort(key=lambda c: (
+            c["family_js_distance"], -c["js_family_coverage"],
+            -c["coverage"], -c["exact"], -c["common"]
+        ))
+    elif method == "family_js_penalty":
+        candidates.sort(key=lambda c: (
+            c["family_js_penalty_score"], -c["js_family_coverage"],
+            -c["coverage"], -c["exact"], -c["common"]
+        ))
+    else:
+        candidates.sort(key=lambda c: (
+            c["mean_relative_difference"], -c["coverage"], -c["exact"], -c["common"]
+        ))
     return candidates
 
 
@@ -482,8 +596,26 @@ if current_markets is not None and selected_fixture:
             st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
         st.markdown("##### Tahmin skor")
         if current_markets:
-            # Cache key must include actual odds and market identities, not only
-            # fixture ID/count; odds can refresh while the number of markets stays fixed.
+            _prediction_methods = {
+                "raw_relative": "Mevcut · raw_relative",
+                "family_relative": "Family Relative · aile dengeli göreli fark",
+                "family_js": "Family JS · Jensen–Shannon",
+                "family_js_penalty": "Family JS + kapsama cezası",
+            }
+            _selected_prediction_method = st.selectbox(
+                "Tahmin Skor sıralama formülü",
+                options=list(_prediction_methods),
+                format_func=lambda value: _prediction_methods[value],
+                key="prediction_score_method",
+            )
+            _method_descriptions = {
+                "raw_relative": "Mevcut yöntem: ortak pazar seçimlerindeki ortalama mutlak göreli oran farkını en aza indirir.",
+                "family_relative": "Market + periyot + çizgi ailelerini eşit ağırlıklandırır; her aile içindeki ortak seçimlerin ortalama göreli farkını kullanır.",
+                "family_js": "Her ailede ortak seçimlerin ters oranlardan türetilen normalize olasılık dağılımlarını Jensen–Shannon uzaklığıyla karşılaştırır.",
+                "family_js_penalty": "Family JS uzaklığına eksik aile kapsaması (%10) ve eksik pazar seçimi kapsaması (%5) cezası ekler.",
+            }
+            st.caption(_method_descriptions[_selected_prediction_method])
+            # Cache key includes fixture, actual odds, date and selected formula.
             _market_fingerprint = tuple(sorted(
                 (str(identity), str(_odds_decimal(item.get("price"))))
                 for identity, item in current_markets.items()
@@ -494,13 +626,15 @@ if current_markets is not None and selected_fixture:
                 PREDICTION_TOLERANCE,
                 PREDICTION_MIN_COVERAGE,
                 str(selected_fixture.get("date") or ""),
-                "continuous-relative-distance+strict-pre-match-v1",
+                _selected_prediction_method,
+                "selectable-odds-only-family-formulas+strict-pre-match-v1",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 st.session_state["prediction_cache"] = _predict_scores(
                     current_markets,
                     exclude_event_id=selected_fixture.get("id"),
                     target_date=selected_fixture.get("date"),
+                    method=_selected_prediction_method,
                 )
                 st.session_state["prediction_cache_key"] = _predict_key
             _all_matches = st.session_state.get("prediction_cache") or []
@@ -531,6 +665,20 @@ if current_markets is not None and selected_fixture:
                             "Pazar kapsama %": f"{_c['coverage']:.1f}%",
                             "Düzeltilmiş eşleşme %": f"{_c['adjusted_pct']:.1f}%",
                             "Ort. göreli oran farkı": f"%{_c['mean_relative_difference'] * 100:.3f}",
+                            "Aile kapsama %": f"{_c['family_coverage']:.1f}%",
+                            "Aile göreli farkı": (
+                                f"%{_c['family_mean_relative_difference'] * 100:.3f}"
+                                if _c["family_mean_relative_difference"] != float("inf") else "—"
+                            ),
+                            "JS uzaklığı": (
+                                f"{_c['family_js_distance']:.4f}"
+                                if _c["family_js_distance"] != float("inf") else "—"
+                            ),
+                            "JS aile kapsama %": f"{_c['js_family_coverage']:.1f}%",
+                            "JS + ceza skoru": (
+                                f"{_c['family_js_penalty_score']:.4f}"
+                                if _c["family_js_penalty_score"] != float("inf") else "—"
+                            ),
                             "Ort. mutlak oran farkı": f"{_c['mean_absolute_odds_difference']:.3f}",
                             "Tam oran": _c["exact"],
                             f"%{PREDICTION_TOLERANCE * 100:.2f} oransal tolerans içinde": _c["within"],
