@@ -542,12 +542,13 @@ if current_markets is not None and selected_fixture:
                 "Seçim": item["outcome"],
                 "Oran": round(item["price"], 3),
             })
-        st.metric("Kullanılabilir pazar seçimi", len(current_rows))
-        if current_rows:
-            st.dataframe(current_rows, use_container_width=True, hide_index=True)
-            st.caption("Kaynak: BSD consensus. Her satır bir pazar + seçim + varsa çizgi/periyot kombinasyonudur.")
-        else:
-            st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
+        # Keep raw market prices available on demand, but collapsed to avoid clutter.
+        with st.expander(f"Pazar oranları ve seçimleri · {len(current_rows)} kayıt", expanded=False):
+            if current_rows:
+                st.dataframe(current_rows, use_container_width=True, hide_index=True)
+                st.caption("Kaynak: BSD consensus. Her satır bir pazar + seçim + varsa çizgi/periyot kombinasyonudur.")
+            else:
+                st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
         st.markdown("##### Tahmin skor · dört formülün karşılaştırması")
         if current_markets:
             _prediction_methods = {
