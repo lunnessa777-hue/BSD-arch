@@ -289,7 +289,7 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.0070     # 0.02% relative odds difference (two-sided; exact odds included)
+PREDICTION_TOLERANCE = 0.0070     # 0.70% relative odds difference (two-sided; exact odds included)
 PREDICTION_MIN_COVERAGE = 0.5    # a candidate must share at least half of the reference markets
 PREDICTION_TOLERANCE_MIN_ODDS = 1.11
 
@@ -419,7 +419,7 @@ if current_markets is not None and selected_fixture:
                 _market_fingerprint,
                 PREDICTION_TOLERANCE,
                 PREDICTION_MIN_COVERAGE,
-                "decimal-tolerans-0003+coverage-rank-v7-no-permutation",
+                "relative-tolerans-0070+coverage-rank-v8-no-permutation",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 st.session_state["prediction_cache"] = _predict_scores(
