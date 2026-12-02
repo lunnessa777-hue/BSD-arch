@@ -520,7 +520,7 @@ if current_markets is not None and selected_fixture:
                 st.caption(
                     "Formül uzaklığı sütununda düşük değer daha iyi sıralama uyumunu ifade eder; "
                     "Dört formül de boyutsuz uzaklık skorudur; düşük değer daha iyi eşleşmedir. Log uzaklıkları yüzde değildir; JS uzaklıkları 0–1 aralığındadır. "
-                    f"Tahmin skorunun gösterilmesi için ortak seçimlerin en az %{PREDICTION_TOLERANCE_MIN_MATCH_RATIO * 100:.0f}’si ±%{PREDICTION_TOLERANCE * 100:.2f} içinde olmalıdır. "
+                    "Geçmiş skorlar tolerans yüzdesinden bağımsız gösterilir; tolerans yalnızca eşleşme tanısıdır. "
                     + " ".join(f"{label}: {description}" for key, label in _prediction_methods.items()
                                for description in [_method_descriptions[key]])
                 )
