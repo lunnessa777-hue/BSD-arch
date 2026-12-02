@@ -19,6 +19,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as backend
+from prediction_similarity import compare_market_sets, rank_key
 
 TOLERANCES = (0.0068, 0.0070)
 # Broad empirical sweep; thresholds are relative odds differences, not odds points.
@@ -27,7 +28,7 @@ MIN_COVERAGE = 0.50
 TOP_K = (1, 3, 5, 10)
 MAX_TARGETS = max(1, int(os.environ.get("BACKTEST_MAX_TARGETS", "500")))
 OUTPUT_DIR = Path(os.environ.get("BACKTEST_OUTPUT_DIR", "backtest-results"))
-METHODS = ("raw_relative", "symmetric_log", "family_relative", "family_js", "family_js_penalty")
+METHODS = ("raw_relative", "family_relative", "family_js", "family_js_penalty")
 
 
 def parse_datetime(value):
@@ -130,67 +131,24 @@ def js_distance(p, q):
 
 
 def compare_candidate(target, candidate):
+    """Use exactly the same four tested formulae as the Streamlit application."""
     ref = target["markets"]
     old = candidate["markets"]
-    total = len(ref)
-    common_pairs = [(identity, price, old[identity]) for identity, price in ref.items() if identity in old]
-    common = len(common_pairs)
-    if common < max(1, math.ceil(total * MIN_COVERAGE)):
+    metrics = compare_market_sets(ref, old)
+    if metrics is None or metrics["common"] < max(1, math.ceil(len(ref) * MIN_COVERAGE)):
         return None
 
-    rel_errors, log_errors, abs_errors = [], [], []
-    exact = 0
-    matched = {tol: 0 for tol in TOLERANCES}
-    matched_grid = {tol: 0 for tol in TOLERANCE_GRID}
-    for _, ref_price, old_price in common_pairs:
-        rel = abs(float(old_price / ref_price) - 1.0)
-        log_err = abs(math.log(float(old_price / ref_price)))
-        rel_errors.append(rel)
-        log_errors.append(log_err)
-        abs_errors.append(abs(float(old_price - ref_price)))
-        exact += int(old_price == ref_price)
-        for tol in TOLERANCES:
-            matched[tol] += int(rel <= tol)
-        for tol in TOLERANCE_GRID:
-            matched_grid[tol] += int(rel <= tol)
-
-    ref_families = target["families"]
-    old_families = candidate["families"]
-    family_rel, family_log, family_js = [], [], []
-    family_hits = 0
-    for family, ref_outcomes in ref_families.items():
-        old_outcomes = old_families.get(family, {})
-        shared = sorted(set(ref_outcomes) & set(old_outcomes))
-        if not shared:
-            continue
-        family_hits += 1
-        rels, logs = [], []
-        for outcome in shared:
-            a, b = ref_outcomes[outcome], old_outcomes[outcome]
-            rels.append(abs(float(b / a) - 1.0))
-            logs.append(abs(math.log(float(b / a))))
-        family_rel.append(sum(rels) / len(rels))
-        family_log.append(sum(logs) / len(logs))
-        # Probability-vector comparison is valid only with at least two shared outcomes.
-        if len(shared) >= 2:
-            p = [1.0 / float(ref_outcomes[o]) for o in shared]
-            q = [1.0 / float(old_outcomes[o]) for o in shared]
-            distance = js_distance(p, q)
-            if distance is not None:
-                family_js.append(distance)
-
-    family_count = len(ref_families)
-    family_coverage = family_hits / family_count if family_count else 0.0
-    js_family_coverage = len(family_js) / family_count if family_count else 0.0
-    selection_coverage = common / total
-    mean_rel = sum(rel_errors) / common
-    mean_log = sum(log_errors) / common
-    mean_abs = sum(abs_errors) / common
-    mean_family_rel = sum(family_rel) / len(family_rel) if family_rel else float("inf")
-    mean_family_log = sum(family_log) / len(family_log) if family_log else float("inf")
-    mean_family_js = sum(family_js) / len(family_js) if family_js else float("inf")
-
-    row = {
+    common_pairs = [(identity, price, old[identity]) for identity, price in ref.items() if identity in old]
+    rel_errors = [abs(float(old_price / ref_price) - 1.0) for _, ref_price, old_price in common_pairs]
+    log_errors = [abs(math.log(float(old_price / ref_price))) for _, ref_price, old_price in common_pairs]
+    exact = metrics["exact"]
+    matched = {tol: sum(abs(float(old_price / ref_price) - 1.0) <= tol
+                        for _, ref_price, old_price in common_pairs) for tol in TOLERANCES}
+    matched_grid = {tol: sum(abs(float(old_price / ref_price) - 1.0) <= tol
+                             for _, ref_price, old_price in common_pairs) for tol in TOLERANCE_GRID}
+    common = metrics["common"]
+    total = metrics["total"]
+    return {
         "event_id": str(candidate["entry"].get("event_id")),
         "date": candidate["entry"].get("date"),
         "home_team": candidate["entry"].get("home_team") or "",
@@ -199,28 +157,28 @@ def compare_candidate(target, candidate):
         "home_score": candidate["home_score"], "away_score": candidate["away_score"],
         "league": candidate["league"],
         "common": common, "target_markets": total,
-        "coverage_pct": selection_coverage * 100,
-        "family_coverage_pct": family_coverage * 100,
-        "js_family_coverage_pct": js_family_coverage * 100,
+        "coverage_pct": metrics["coverage"] * 100.0,
+        "family_coverage_pct": metrics["family_coverage"] * 100.0,
+        "js_family_coverage_pct": metrics["js_family_coverage"] * 100.0,
         "exact": exact,
-        "match_pct_0068": matched[0.0068] / common * 100,
-        "adjusted_pct_0068": matched[0.0068] / total * 100,
-        "match_pct_0070": matched[0.0070] / common * 100,
-        "adjusted_pct_0070": matched[0.0070] / total * 100,
-        "mean_relative_error": mean_rel,
-        "mean_log_error": mean_log,
+        "match_pct_0068": matched[0.0068] / common * 100.0,
+        "adjusted_pct_0068": matched[0.0068] / total * 100.0,
+        "match_pct_0070": matched[0.0070] / common * 100.0,
+        "adjusted_pct_0070": matched[0.0070] / total * 100.0,
+        "mean_relative_error": sum(rel_errors) / common,
+        "mean_log_error": metrics["mean_log_error"],
         "relative_error_p50": sorted(rel_errors)[int(0.50 * (common - 1))],
         "relative_error_p75": sorted(rel_errors)[int(0.75 * (common - 1))],
         "relative_error_p90": sorted(rel_errors)[int(0.90 * (common - 1))],
         "tolerance_match_pct_grid": {
             f"{tol:.4f}": matched_grid[tol] / common * 100.0 for tol in TOLERANCE_GRID
         },
-        "mean_absolute_odds_difference": mean_abs,
-        "family_mean_relative_error": mean_family_rel,
-        "family_mean_log_error": mean_family_log,
-        "family_js_distance": mean_family_js,
+        "mean_absolute_odds_difference": metrics["mean_absolute_odds_difference"],
+        "family_mean_relative_error": metrics["family_mean_log_error"],
+        "family_mean_log_error": metrics["family_mean_log_error"],
+        "family_js_distance": metrics["family_js_distance"],
+        "family_js_penalty_score": metrics["family_js_penalty_score"],
     }
-    return row
 
 
 def rank_candidates(target, prepared):
@@ -232,29 +190,21 @@ def rank_candidates(target, prepared):
         if row is not None:
             rows.append(row)
 
-    # Scores are deliberately not referenced in any ranking key.
-    ranks = {
-        "raw_relative": sorted(rows, key=lambda r: (
-            r["mean_relative_error"], -r["coverage_pct"], -r["exact"], -r["common"], r["date"] or ""
-        )),
-        "symmetric_log": sorted(rows, key=lambda r: (
-            r["mean_log_error"], -r["coverage_pct"], -r["exact"], -r["common"], r["date"] or ""
-        )),
-        "family_relative": sorted(rows, key=lambda r: (
-            r["family_mean_relative_error"], -r["family_coverage_pct"],
-            -r["coverage_pct"], -r["exact"], r["date"] or ""
-        )),
-        "family_js": sorted(rows, key=lambda r: (
-            r["family_js_distance"], -r["js_family_coverage_pct"],
-            -r["coverage_pct"], -r["exact"], r["date"] or ""
-        )),
-        "family_js_penalty": sorted(rows, key=lambda r: (
-            r["family_js_distance"] + 0.10 * (1 - r["js_family_coverage_pct"] / 100)
-            + 0.05 * (1 - r["coverage_pct"] / 100),
-            -r["js_family_coverage_pct"], -r["coverage_pct"], -r["exact"], r["date"] or ""
-        )),
-    }
-    return ranks
+    def key(row, method):
+        metrics = {
+            "mean_log_error": row["mean_log_error"],
+            "family_mean_log_error": row["family_mean_log_error"],
+            "family_js_distance": row["family_js_distance"],
+            "family_js_penalty_score": row["family_js_penalty_score"],
+            "coverage": row["coverage_pct"] / 100.0,
+            "family_coverage": row["family_coverage_pct"] / 100.0,
+            "js_family_coverage": row["js_family_coverage_pct"] / 100.0,
+            "exact": row["exact"],
+            "common": row["common"],
+        }
+        return (*rank_key(metrics, method), row["date"] or "")
+
+    return {method: sorted(rows, key=lambda row: key(row, method)) for method in METHODS}
 
 
 def score_error(row, actual_home, actual_away):
@@ -495,11 +445,11 @@ def main():
             f"{metrics.get('family_js_penalty_hit_top3_pct',0):.2f}% |"
         )
     lines += ["", "## Yöntemler", "",
-              "- raw_relative: mevcut sürekli ortalama göreli oran farkı.",
-              "- symmetric_log: oran oranının mutlak log farkı; oran yönü asimetrisini azaltır.",
-              "- family_relative: market + periyot + çizgi ailelerini eşit ağırlıklandırır.",
-              "- family_js: her ailede ortak sonuçların normalize edilmiş implied-probability dağılımını Jensen–Shannon uzaklığıyla karşılaştırır.",
-              "- family_js_penalty: family_js uzaklığına eksik aile (%10) ve eksik seçim kapsaması (%5) cezası ekler.",
+              "- raw_relative: ortak seçimlerde ortalama mutlak log-oran uzaklığı; simetrik ve boyutsuz.",
+              ,
+              "- family_relative: aile başına ortak seçimlerin ortalama mutlak log-oran uzaklığı; aileler eşit ağırlıklı.",
+              "- family_js: aynı tam sonuç kümesine sahip ailelerde marjdan arındırılmış olasılık dağılımlarını normalize Jensen–Shannon uzaklığıyla karşılaştırır.",
+              "- family_js_penalty: her eksik/tam karşılaştırılamayan uygun aileye normalize JS ölçeğinin maksimum uzaklığı (1) atanır.",
               "", "Bu sonuçlar tek başına üretime alma gerekçesi değildir. Yeni yöntem holdout ve lig alt gruplarında mevcut yöntemi tutarlı biçimde geçmelidir.",
               "Arşiv kapsamı ve lig başına örnek sayısı sınırlıysa sonuçlar kesin genelleme kanıtı değildir.", ""]
     (OUTPUT_DIR / "summary.md").write_text("\n".join(lines), encoding="utf-8")
