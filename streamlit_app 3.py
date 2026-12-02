@@ -289,10 +289,10 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.02366  # 2.366% relative odds difference (two-sided; exact odds included)
+PREDICTION_TOLERANCE = 0.02189  # 2.189% relative odds difference (two-sided; exact odds included)
 PREDICTION_TOLERANCE_MIN_MATCH_RATIO = 0.0  # Show the selected historical score regardless of tolerance-hit ratio
 PREDICTION_MIN_COVERAGE = 0.30  # candidate must share at least half of the reference markets
-PREDICTION_TOLERANCE_MIN_ODDS = 1.10
+PREDICTION_TOLERANCE_MIN_ODDS = 1.20
 
 def _odds_decimal(price):
     """Parse decimal odds consistently at the archive's 3-decimal precision."""
