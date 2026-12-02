@@ -130,7 +130,7 @@ def show_copy_controls(data, key: str, filename: str) -> None:
     if frame.empty:
         return
 
-    tsv_text = frame.to_csv(index=False, sep="\\t", lineterminator="\\n")
+    tsv_text = frame.to_csv(index=False, sep="\t", lineterminator="\n")
     csv_bytes = frame.to_csv(index=False).encode("utf-8-sig")
     with st.expander("Tablonun tamamını kopyala / CSV indir", expanded=False):
         st.caption("Aşağıdaki metin alanı tüm sütunları sekmeyle ayrılmış biçimde içerir. Kod bloğundaki kopyalama simgesini kullanabilir veya CSV dosyasını indirebilirsin.")
