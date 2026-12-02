@@ -1165,13 +1165,6 @@ with st.container(border=True):
                     _market_map = _row.get("_market_map", {})
                     _row["_market_odds"] = {
                         label: (
-                            (_market_map.get(identity) or {}).get("price")
-                            for identity in ()
-                        )
-                        for identity, label in ()
-                    }
-                    _row["_market_odds"] = {
-                        label: (
                             _market_map.get(identity, {}).get("price")
                             if _market_map.get(identity) is not None
                             else None
