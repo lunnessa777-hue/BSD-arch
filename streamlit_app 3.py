@@ -54,6 +54,20 @@ st.markdown("""
 [data-testid="stSidebar"] .stCaption { color: #d2dce8 !important; }
 .stApp, .stApp p, .stApp label, .stApp li,
 .stApp [data-testid="stMarkdownContainer"], .stApp [data-testid="stMarkdownContainer"] * { color: #17263b; }
+/* Keep ordinary page text selectable; tables get dedicated copy/export controls below. */
+.stApp [data-testid="stMarkdownContainer"],
+.stApp [data-testid="stMarkdownContainer"] *,
+.stApp [data-testid="stCaptionContainer"],
+.stApp [data-testid="stCaptionContainer"] *,
+.stApp [data-testid="stWidgetLabel"],
+.stApp [data-testid="stWidgetLabel"] *,
+.stApp [data-testid="stMetric"],
+.stApp [data-testid="stMetric"] *,
+.stApp [data-testid="stAlert"],
+.stApp [data-testid="stAlert"] * {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
 h1,h2,h3,h4 { color: #14243a !important; }
 h1 { font-weight: 750; letter-spacing: -.035em; }
 h2,h3,h4 { font-weight: 700; }
@@ -106,6 +120,31 @@ def match_date(value):
         return date.fromisoformat(str(value)[:10])
     except (TypeError, ValueError):
         return None
+
+
+def show_copy_controls(data, key: str, filename: str) -> None:
+    """Expose a complete table as copyable TSV and downloadable CSV."""
+    import pandas as pd
+
+    if isinstance(data, pd.io.formats.style.Styler):
+        data = data.data
+    frame = data.copy() if isinstance(data, pd.DataFrame) else pd.DataFrame(data)
+    if frame.empty:
+        return
+
+    tsv_text = frame.to_csv(index=False, sep="\\t", lineterminator="\\n")
+    csv_bytes = frame.to_csv(index=False).encode("utf-8-sig")
+    with st.expander("Tablonun tamamını kopyala / CSV indir", expanded=False):
+        st.caption("Aşağıdaki metin alanı tüm sütunları sekmeyle ayrılmış biçimde içerir. Kod bloğundaki kopyalama simgesini kullanabilir veya CSV dosyasını indirebilirsin.")
+        st.code(tsv_text, language=None)
+        st.download_button(
+            "CSV İNDİR",
+            data=csv_bytes,
+            file_name=filename,
+            mime="text/csv",
+            key=f"copy_csv_{key}",
+            use_container_width=True,
+        )
 
 
 def login_screen() -> None:
@@ -546,6 +585,7 @@ if current_markets is not None and selected_fixture:
         with st.expander(f"Pazar oranları ve seçimleri · {len(current_rows)} kayıt", expanded=False):
             if current_rows:
                 st.dataframe(current_rows, use_container_width=True, hide_index=True)
+                show_copy_controls(current_rows, "current_markets", "current_markets.csv")
                 st.caption("Kaynak: BSD consensus. Her satır bir pazar + seçim + varsa çizgi/periyot kombinasyonudur.")
             else:
                 st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
@@ -643,6 +683,7 @@ if current_markets is not None and selected_fixture:
                 )
             else:
                 st.dataframe(_comparison_rows, use_container_width=True, hide_index=True)
+                show_copy_controls(_comparison_rows, "prediction_comparison", "prediction_comparison.csv")
                 st.caption(
                     "Formül uzaklığı sütununda düşük değer daha iyi sıralama uyumunu ifade eder; "
                     "raw_relative ve Family Relative yüzde fark, JS sütunları uzaklık skorudur. "
@@ -731,21 +772,23 @@ if current_markets is not None and selected_fixture:
                         f"{len(_nearest_sample)} sonuçlanmış maç incelendi. "
                         "Örneklem payı yalnızca seçilen geçmiş dönem içindeki tekrar oranıdır; gelecek maç için kalibre edilmiş olasılık değildir."
                     )
+                    _score_distribution_display = [
+                        {
+                            **row,
+                            "Örneklem payı %": f"{row['Örneklem payı %']:.1f}%",
+                            "Ortalama eşleşme %": f"{row['Ortalama eşleşme %']:.1f}%",
+                            "Ortalama kapsama %": f"{row['Ortalama kapsama %']:.1f}%",
+                            "Ortalama düzeltilmiş %": f"{row['Ortalama düzeltilmiş %']:.1f}%",
+                            "En yüksek eşleşme %": f"{row['En yüksek eşleşme %']:.1f}%",
+                        }
+                        for row in _score_distribution
+                    ]
                     st.dataframe(
-                        [
-                            {
-                                **row,
-                                "Örneklem payı %": f"{row['Örneklem payı %']:.1f}%",
-                                "Ortalama eşleşme %": f"{row['Ortalama eşleşme %']:.1f}%",
-                                "Ortalama kapsama %": f"{row['Ortalama kapsama %']:.1f}%",
-                                "Ortalama düzeltilmiş %": f"{row['Ortalama düzeltilmiş %']:.1f}%",
-                                "En yüksek eşleşme %": f"{row['En yüksek eşleşme %']:.1f}%",
-                            }
-                            for row in _score_distribution
-                        ],
+                        _score_distribution_display,
                         use_container_width=True,
                         hide_index=True,
                     )
+                    show_copy_controls(_score_distribution_display, "score_distribution", "score_distribution.csv")
                 else:
                     if _target_date is None:
                         st.warning("Seçilen maçın tarihi okunamadığı için maç öncesi dönem hesaplanamadı.")
@@ -879,6 +922,7 @@ if "historical_results" in st.session_state:
                     ),
                 })
             st.dataframe(table_rows, use_container_width=True, hide_index=True)
+            show_copy_controls(table_rows, "historical_matches", "historical_matches.csv")
         else:
             st.info("Arşivde karşılaştırılabilir geçmiş pazar oranı bulunamadı.")
         st.caption(
@@ -1158,13 +1202,13 @@ with st.container(border=True):
                         f"En yakın {len(nearest_rows)} tarihsel maçın skor dağılımı. "
                         "Bu tablo sıralamayı değiştirmez ve gelecek maç için tahmin olasılığı değildir."
                     )
+                    score_frame = __import__("pandas").DataFrame(score_rows)
                     st.dataframe(
-                        __import__("pandas").DataFrame(score_rows).style.format(
-                            {"Örneklem içindeki pay %": "{:.1%}"}
-                        ),
+                        score_frame.style.format({"Örneklem içindeki pay %": "{:.1%}"}),
                         use_container_width=True,
                         hide_index=True,
                     )
+                    show_copy_controls(score_frame, "market_score_distribution", "market_score_distribution.csv")
 
                 display_rows = []
                 for rank, row in enumerate(comparison_rows[:500], start=1):
@@ -1198,6 +1242,7 @@ with st.container(border=True):
                         }),
                         use_container_width=True, hide_index=True, height=560,
                     )
+                    show_copy_controls(frame, "market_profile", "market_profile.csv")
                 else:
                     st.info("Bu filtrelerle yeterli ortak market kapsamına sahip tamamlanmış maç bulunamadı.")
         else:
