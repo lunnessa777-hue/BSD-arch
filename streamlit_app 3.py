@@ -290,7 +290,7 @@ if fixtures:
                         st.error(str(exc))
 
 PREDICTION_TOLERANCE = 0.05  # 5% two-sided relative odds tolerance; used for score weights, not ranking
-PREDICTION_ANALOG_COUNT = 10  # Number of formula-ranked historical analogs used in weighted score forecasts
+PREDICTION_ANALOG_COUNT = 10  # Number of formula-ranked historical analogs screened by the 5% odds tolerance
 PREDICTION_TOLERANCE_MIN_MATCH_RATIO = 0.0  # Show the selected historical score regardless of tolerance-hit ratio
 PREDICTION_MIN_COVERAGE = 0.0  # coverage is diagnostic only; at least one shared selection is required
 PREDICTION_TOLERANCE_MIN_ODDS = 1.20
@@ -449,7 +449,7 @@ if current_markets is not None and selected_fixture:
             st.caption(
                 "Üç formülün her biri kendi mesafe sıralamasına göre en yakın iki geçmiş maçı gösterir. "
                 "Kapsama oranları ayrı teşhis bilgileridir; aday elemez ve sıralamayı etkilemez. "
-                "Geçmiş skorlar sıralamaya dahil edilmez; %5 tolerans yalnızca ilk 10 analogun skor ağırlıklarını belirler."
+                "Geçmiş skorlar sıralamaya dahil edilmez; %5 tolerans ilk 10 analog içinden en çok eşleşen ilk iki maçı seçmek için kullanılır."
             )
             _market_fingerprint = tuple(sorted(
                 (str(identity), str(_odds_decimal(item.get("price"))))
@@ -463,7 +463,7 @@ if current_markets is not None and selected_fixture:
                 PREDICTION_MIN_COVERAGE,
                 str(selected_fixture.get("date") or ""),
                 tuple(_prediction_methods),
-                "three-formulas-distance-only-two-sided-coverage-weighted-score-v5",
+                "three-formulas-distance-only-top10-tolerance-top2-v6",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 _results_by_method = {}
@@ -530,66 +530,40 @@ if current_markets is not None and selected_fixture:
             else:
                 st.dataframe(_comparison_rows, use_container_width=True, hide_index=True)
 
-                st.markdown("##### %5 toleransla ağırlıklandırılmış skor tahmini")
+                st.markdown("##### İlk 10 analog içinde %5 toleransa en çok uyan ilk 2 maç")
                 st.caption(
-                    f"Her formülün kendi benzerlik sıralamasındaki ilk {PREDICTION_ANALOG_COUNT} geçmiş maç kullanılır. "
-                    "Bir analogun ağırlığı, ortak oran seçimlerinden kaçının referans oranının %5 çevresinde kaldığıdır. "
-                    "Ağırlıklar yalnızca skor ortalamasında kullanılır; analog sıralamasını veya market kapsamını değiştirmez."
+                    f"Her formülün kendi benzerlik sıralamasındaki ilk {PREDICTION_ANALOG_COUNT} geçmiş maç değerlendirilir. "
+                    "Bu 10 maç, ortak market seçimlerinde referans oranının ±%5 bandına giren seçim sayısına göre yeniden sıralanır. "
+                    "En yüksek sayıya sahip ilk 2 maç listelenir; eşitlikte ilk benzerlik sırası korunur. "
+                    "Skor ortalaması veya ağırlıklı skor tahmini hesaplanmaz."
                 )
-                _weighted_forecast_rows = []
+                _tolerance_rows = []
                 for _method, _label in _prediction_methods.items():
                     _top_analogs = (_results_by_method.get(_method) or [])[:PREDICTION_ANALOG_COUNT]
-                    _weighted_home = 0.0
-                    _weighted_away = 0.0
-                    _total_weight = 0
-                    _used_analogs = 0
-                    for _analog in _top_analogs:
-                        _weight = int(_analog.get("within") or 0)
-                        if _weight <= 0:
-                            continue
-                        try:
-                            _home_goals = float(_analog["entry"]["home_score"])
-                            _away_goals = float(_analog["entry"]["away_score"])
-                        except (KeyError, TypeError, ValueError):
-                            continue
-                        _weighted_home += _home_goals * _weight
-                        _weighted_away += _away_goals * _weight
-                        _total_weight += _weight
-                        _used_analogs += 1
-                    if _total_weight:
-                        _home_average = _weighted_home / _total_weight
-                        _away_average = _weighted_away / _total_weight
-                        _predicted_home = int(__import__("math").floor(_home_average + 0.5))
-                        _predicted_away = int(__import__("math").floor(_away_average + 0.5))
-                        _weighted_forecast_rows.append({
+                    _ranked_by_tolerance = sorted(
+                        enumerate(_top_analogs, start=1),
+                        key=lambda pair: (-int(pair[1].get("within") or 0), pair[0]),
+                    )
+                    for _position, (_similarity_rank, _analog) in enumerate(_ranked_by_tolerance[:2], start=1):
+                        _entry = _analog["entry"]
+                        _tolerance_rows.append({
                             "Formül": _label,
-                            "Kullanılan analog": f"{_used_analogs}/{len(_top_analogs)}",
-                            "Toplam ağırlık": _total_weight,
-                            "Ağırlıklı ev gol ort.": round(_home_average, 3),
-                            "Ağırlıklı dep. gol ort.": round(_away_average, 3),
-                            "Ağırlıklı skor tahmini": f"{_predicted_home}–{_predicted_away}",
+                            "Tolerans sırası": _position,
+                            "İlk 10 içindeki benzerlik sırası": _similarity_rank,
+                            "%5 tolerans içindeki seçim": f"{_analog['within']}/{_analog['common']}",
+                            "Geçmiş karşılaşma": f"{_entry.get('home_team') or '—'} – {_entry.get('away_team') or '—'}",
+                            "Tarih": _entry.get("date") or "—",
+                            "Lig": _league_label(_entry) or "—",
+                            "Geçmiş skor": f"{_goal_text(_entry.get('home_score'))}–{_goal_text(_entry.get('away_score'))}",
                         })
-                    else:
-                        _weighted_forecast_rows.append({
-                            "Formül": _label,
-                            "Kullanılan analog": f"0/{len(_top_analogs)}",
-                            "Toplam ağırlık": 0,
-                            "Ağırlıklı ev gol ort.": "—",
-                            "Ağırlıklı dep. gol ort.": "—",
-                            "Ağırlıklı skor tahmini": "Yeterli eşleşme yok",
-                        })
-                st.dataframe(_weighted_forecast_rows, use_container_width=True, hide_index=True)
+                if _tolerance_rows:
+                    st.dataframe(_tolerance_rows, use_container_width=True, hide_index=True)
+                else:
+                    st.info("İlk 10 analog içinde %5 toleransa uyan geçmiş maç bulunamadı.")
                 st.caption(
-                    "Ağırlık = %5 tolerans içindeki ortak oran seçimi sayısı. "
-                    "Toplam ağırlık sıfırsa eşit ağırlığa otomatik geçiş yapılmaz; tahmin üretilmez. "
-                    "Ondalıklı gol ortalamaları en yakın tam sayıya yuvarlanır."
-                )
-                st.caption(
-                    "Formül uzaklığı sütununda düşük değer daha iyi benzerliği ifade eder. Sıralama yalnızca ilgili formülün mesafesine dayanır; eşitlikte tarih sırası kullanılır. "
-                    "Kapsama oranları her iki maç için ayrı gösterilir, sıralamaya etki etmez. Log uzaklıkları yüzde değildir; JS uzaklıkları 0–1 aralığındadır. "
-                    "Geçmiş skorlar benzerlik sıralamasına girmez; %5 tolerans yalnızca ağırlıklı skor ortalamasını etkiler. "
-                    + " ".join(f"{label}: {description}" for key, label in _prediction_methods.items()
-                               for description in [_method_descriptions[key]])
+                    "Tolerans karşılaştırması iki yönlü relatif oran farkıdır: |geçmiş oran / referans oran − 1| ≤ 0.05. "
+                    "Bu tablo yalnızca ilk 10 benzer adayı kendi içinde tolerans eşleşme sayısına göre sıralar; "
+                    "benzerlik formüllerinin asıl sıralamasını değiştirmez."
                 )
                 st.markdown("##### Maçtan önceki günlerdeki benzer maçların skor dağılımı")
                 from datetime import date as _date_type, datetime as _datetime_type, timedelta as _timedelta
