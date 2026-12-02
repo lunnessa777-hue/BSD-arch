@@ -289,7 +289,8 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.02189  # 2.189% relative odds difference (two-sided; exact odds included)
+PREDICTION_TOLERANCE = 0.05  # 5% two-sided relative odds tolerance; used for score weights, not ranking
+PREDICTION_ANALOG_COUNT = 10  # Number of formula-ranked historical analogs used in weighted score forecasts
 PREDICTION_TOLERANCE_MIN_MATCH_RATIO = 0.0  # Show the selected historical score regardless of tolerance-hit ratio
 PREDICTION_MIN_COVERAGE = 0.0  # coverage is diagnostic only; at least one shared selection is required
 PREDICTION_TOLERANCE_MIN_ODDS = 1.20
@@ -448,7 +449,7 @@ if current_markets is not None and selected_fixture:
             st.caption(
                 "Üç formülün her biri kendi mesafe sıralamasına göre en yakın iki geçmiş maçı gösterir. "
                 "Kapsama oranları ayrı teşhis bilgileridir; aday elemez ve sıralamayı etkilemez. "
-                "Geçmiş skorlar sıralamaya dahil edilmez; tolerans yüzdesi yalnızca oran eşleşmesi tanısıdır."
+                "Geçmiş skorlar sıralamaya dahil edilmez; %5 tolerans yalnızca ilk 10 analogun skor ağırlıklarını belirler."
             )
             _market_fingerprint = tuple(sorted(
                 (str(identity), str(_odds_decimal(item.get("price"))))
@@ -462,7 +463,7 @@ if current_markets is not None and selected_fixture:
                 PREDICTION_MIN_COVERAGE,
                 str(selected_fixture.get("date") or ""),
                 tuple(_prediction_methods),
-                "three-formulas-distance-only-two-sided-coverage-v4",
+                "three-formulas-distance-only-two-sided-coverage-weighted-score-v5",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 _results_by_method = {}
@@ -528,10 +529,65 @@ if current_markets is not None and selected_fixture:
                 )
             else:
                 st.dataframe(_comparison_rows, use_container_width=True, hide_index=True)
+
+                st.markdown("##### %5 toleransla ağırlıklandırılmış skor tahmini")
+                st.caption(
+                    f"Her formülün kendi benzerlik sıralamasındaki ilk {PREDICTION_ANALOG_COUNT} geçmiş maç kullanılır. "
+                    "Bir analogun ağırlığı, ortak oran seçimlerinden kaçının referans oranının %5 çevresinde kaldığıdır. "
+                    "Ağırlıklar yalnızca skor ortalamasında kullanılır; analog sıralamasını veya market kapsamını değiştirmez."
+                )
+                _weighted_forecast_rows = []
+                for _method, _label in _prediction_methods.items():
+                    _top_analogs = (_results_by_method.get(_method) or [])[:PREDICTION_ANALOG_COUNT]
+                    _weighted_home = 0.0
+                    _weighted_away = 0.0
+                    _total_weight = 0
+                    _used_analogs = 0
+                    for _analog in _top_analogs:
+                        _weight = int(_analog.get("within") or 0)
+                        if _weight <= 0:
+                            continue
+                        try:
+                            _home_goals = float(_analog["entry"]["home_score"])
+                            _away_goals = float(_analog["entry"]["away_score"])
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        _weighted_home += _home_goals * _weight
+                        _weighted_away += _away_goals * _weight
+                        _total_weight += _weight
+                        _used_analogs += 1
+                    if _total_weight:
+                        _home_average = _weighted_home / _total_weight
+                        _away_average = _weighted_away / _total_weight
+                        _predicted_home = int(__import__("math").floor(_home_average + 0.5))
+                        _predicted_away = int(__import__("math").floor(_away_average + 0.5))
+                        _weighted_forecast_rows.append({
+                            "Formül": _label,
+                            "Kullanılan analog": f"{_used_analogs}/{len(_top_analogs)}",
+                            "Toplam ağırlık": _total_weight,
+                            "Ağırlıklı ev gol ort.": round(_home_average, 3),
+                            "Ağırlıklı dep. gol ort.": round(_away_average, 3),
+                            "Ağırlıklı skor tahmini": f"{_predicted_home}–{_predicted_away}",
+                        })
+                    else:
+                        _weighted_forecast_rows.append({
+                            "Formül": _label,
+                            "Kullanılan analog": f"0/{len(_top_analogs)}",
+                            "Toplam ağırlık": 0,
+                            "Ağırlıklı ev gol ort.": "—",
+                            "Ağırlıklı dep. gol ort.": "—",
+                            "Ağırlıklı skor tahmini": "Yeterli eşleşme yok",
+                        })
+                st.dataframe(_weighted_forecast_rows, use_container_width=True, hide_index=True)
+                st.caption(
+                    "Ağırlık = %5 tolerans içindeki ortak oran seçimi sayısı. "
+                    "Toplam ağırlık sıfırsa eşit ağırlığa otomatik geçiş yapılmaz; tahmin üretilmez. "
+                    "Ondalıklı gol ortalamaları en yakın tam sayıya yuvarlanır."
+                )
                 st.caption(
                     "Formül uzaklığı sütununda düşük değer daha iyi benzerliği ifade eder. Sıralama yalnızca ilgili formülün mesafesine dayanır; eşitlikte tarih sırası kullanılır. "
                     "Kapsama oranları her iki maç için ayrı gösterilir, sıralamaya etki etmez. Log uzaklıkları yüzde değildir; JS uzaklıkları 0–1 aralığındadır. "
-                    "Geçmiş skorlar tolerans yüzdesinden bağımsız gösterilir; tolerans yalnızca eşleşme tanısıdır. "
+                    "Geçmiş skorlar benzerlik sıralamasına girmez; %5 tolerans yalnızca ağırlıklı skor ortalamasını etkiler. "
                     + " ".join(f"{label}: {description}" for key, label in _prediction_methods.items()
                                for description in [_method_descriptions[key]])
                 )
@@ -641,8 +697,7 @@ if current_markets is not None and selected_fixture:
                         )
 
                 st.caption(
-                    "Sıralama, ortak pazarlardaki ortalama göreli oran farkının en küçüğüne göre yapılır; "
-                    "tolerans yüzdesi yalnızca ek eşleşme göstergesidir. "
+                    "Sıralama seçilen formülün mesafesine göre yapılır; %5 tolerans yalnızca ağırlıklı skor tahmininde kullanılır. "
                     f"Oranlar {len(current_markets)} pazar kimliğinde, 0.001 hassasiyetinde karşılaştırılır. "
                     f"%{PREDICTION_TOLERANCE * 100:.2f} tolerans içindeki pazar sayısı ayrıca gösterilir. "
                     "Yalnızca referans maçın başlama saatinden önce oynanmış, en az bir ortak pazar seçimi bulunan "
