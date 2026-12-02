@@ -289,9 +289,9 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.01175  # 1.175% relative odds difference (two-sided; exact odds included)
-PREDICTION_TOLERANCE_MIN_MATCH_RATIO = 0.50  # At least half of shared selections must pass tolerance
-PREDICTION_MIN_COVERAGE = 0.3    # a candidate must share at least half of the reference markets
+PREDICTION_TOLERANCE = 0.02189  # 2.189% relative odds difference (two-sided; exact odds included)
+PREDICTION_TOLERANCE_MIN_MATCH_RATIO = 0.0  # Show the selected historical score regardless of tolerance-hit ratio
+PREDICTION_MIN_COVERAGE = 0.50  # candidate must share at least half of the reference markets
 PREDICTION_TOLERANCE_MIN_ODDS = 1.10
 
 def _odds_decimal(price):
