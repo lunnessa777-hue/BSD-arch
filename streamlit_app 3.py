@@ -291,7 +291,7 @@ if fixtures:
 
 PREDICTION_TOLERANCE = 0.02189  # 2.189% relative odds difference (two-sided; exact odds included)
 PREDICTION_TOLERANCE_MIN_MATCH_RATIO = 0.0  # Show the selected historical score regardless of tolerance-hit ratio
-PREDICTION_MIN_COVERAGE = 0.50  # require at least half of the reference selections
+PREDICTION_MIN_COVERAGE = 0.0  # coverage is diagnostic only; at least one shared selection is required
 PREDICTION_TOLERANCE_MIN_ODDS = 1.20
 
 def _odds_decimal(price):
@@ -375,11 +375,19 @@ def _predict_scores(current_markets, exclude_event_id=None, target_date=None, me
             "exact": metrics["exact"],
             "within": within,
             "common": metrics["common"],
+            "target_market_count": metrics["total"],
+            "candidate_market_count": metrics["candidate_total"],
             "mean_relative_difference": metrics["mean_log_error"],
             "median_relative_difference": metrics["mean_log_error"],
             "mean_absolute_odds_difference": metrics["mean_absolute_odds_difference"],
             "family_coverage": metrics["family_coverage"] * 100.0,
+            "candidate_coverage": metrics["candidate_coverage"] * 100.0,
+            "candidate_family_coverage": metrics["candidate_family_coverage"] * 100.0,
             "js_family_coverage": metrics["js_family_coverage"] * 100.0,
+            "candidate_js_family_coverage": metrics["candidate_js_family_coverage"] * 100.0,
+            "js_eligible_families": metrics["js_eligible_families"],
+            "js_comparable_families": metrics["js_comparable_families"],
+            "candidate_js_eligible_families": metrics["candidate_js_eligible_families"],
             "family_mean_relative_difference": metrics["family_mean_log_error"],
             "family_js_distance": metrics["family_js_distance"],
             "family_js_penalty_score": metrics["family_js_penalty_score"],
@@ -425,23 +433,21 @@ if current_markets is not None and selected_fixture:
                 st.caption("Kaynak: BSD consensus. Her satır bir pazar + seçim + varsa çizgi/periyot kombinasyonudur.")
             else:
                 st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
-        st.markdown("##### Tahmin skor · dört formülün karşılaştırması")
+        st.markdown("##### Tahmin skor · üç formülün karşılaştırması")
         if current_markets:
             _prediction_methods = {
                 "raw_relative": "Mevcut · raw_relative",
                 "family_relative": "Family Relative",
-                "family_js": "Family JS",
-                "family_js_penalty": "Family JS + kapsama cezası",
+                "family_js": "Family JS · deneysel",
             }
             _method_descriptions = {
                 "raw_relative": "Ortak seçimlerde mutlak log-oran uzaklığının ortalaması; oran artışı ve azalışı simetriktir.",
                 "family_relative": "Her pazar ailesindeki ortak seçimlerin log-oran uzaklığı ortalaması; aileler eşit ağırlıklıdır.",
                 "family_js": "Eksiksiz ve aynı sonuç kümesine sahip pazar ailelerinin marjdan arındırılmış olasılık dağılımları arasındaki normalize Jensen–Shannon uzaklığı.",
-                "family_js_penalty": "Karşılaştırılamayan uygun pazar aileleri, normalize JS ölçeğinin en yüksek uzaklığı olan 1 kabul edilir.",
             }
             st.caption(
-                "Dört formülün her biri kendi sıralamasına göre en yakın iki geçmiş maçı gösterir. "
-                "Geçmiş skorlar sıralamaya dahil edilmez; yalnızca benzer maçın gerçekleşmiş sonucudur. "
+                "Üç formülün her biri kendi mesafe sıralamasına göre en yakın iki geçmiş maçı gösterir. "
+                "Kapsama oranları ayrı teşhis bilgileridir; aday elemez ve sıralamayı etkilemez. "
                 "Geçmiş skorlar sıralamaya dahil edilmez; tolerans yüzdesi yalnızca oran eşleşmesi tanısıdır."
             )
             _market_fingerprint = tuple(sorted(
@@ -456,7 +462,7 @@ if current_markets is not None and selected_fixture:
                 PREDICTION_MIN_COVERAGE,
                 str(selected_fixture.get("date") or ""),
                 tuple(_prediction_methods),
-                "four-formulas-log-symmetric-complete-js-50pct-coverage-v3",
+                "three-formulas-distance-only-two-sided-coverage-v4",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 _results_by_method = {}
@@ -490,8 +496,7 @@ if current_markets is not None and selected_fixture:
                         _value = _candidate["family_mean_relative_difference"]
                     elif _method == "family_js":
                         _value = _candidate["family_js_distance"]
-                    else:
-                        _value = _candidate["family_js_penalty_score"]
+
                     _formula_distance = f"{_value:.4f}" if _value != float("inf") else "—"
                     _comparison_rows.append({
                         "Formül": _label,
@@ -504,7 +509,13 @@ if current_markets is not None and selected_fixture:
                         ),
                         "Formül uzaklığı": _formula_distance,
                         "Eşleşme %": f"{_candidate['pct']:.1f}%",
-                        "Pazar kapsama %": f"{_candidate['coverage']:.1f}%",
+                        "Hedef pazar kapsama %": f"{_candidate['coverage']:.1f}%",
+                        "Geçmiş pazar kapsama %": f"{_candidate['candidate_coverage']:.1f}%",
+                        "Hedef aile kapsama %": f"{_candidate['family_coverage']:.1f}%",
+                        "Geçmiş aile kapsama %": f"{_candidate['candidate_family_coverage']:.1f}%",
+                        "Hedef JS aile kapsama %": f"{_candidate['js_family_coverage']:.1f}%",
+                        "Geçmiş JS aile kapsama %": f"{_candidate['candidate_js_family_coverage']:.1f}%",
+                        "Ortak / hedef seçim": f"{_candidate['common']}/{_candidate['target_market_count']}",
                         "Düzeltilmiş eşleşme %": f"{_candidate['adjusted_pct']:.1f}%",
                         f"%{PREDICTION_TOLERANCE * 100:.2f} tolerans içindeki seçim": f"{_candidate['within']}/{_candidate['common']}",
                         "Geçmiş karşılaşma": f"{_entry.get('home_team') or '—'} – {_entry.get('away_team') or '—'}",
@@ -513,13 +524,13 @@ if current_markets is not None and selected_fixture:
                     })
             if not _comparison_rows:
                 st.info(
-                    "Dört formülde de yeterli ortak pazarı olan, skoru bilinen geçmiş maç bulunamadı."
+                    "Üç formülde de ortak pazarı olan ve skoru bilinen geçmiş maç bulunamadı."
                 )
             else:
                 st.dataframe(_comparison_rows, use_container_width=True, hide_index=True)
                 st.caption(
-                    "Formül uzaklığı sütununda düşük değer daha iyi sıralama uyumunu ifade eder; "
-                    "Dört formül de boyutsuz uzaklık skorudur; düşük değer daha iyi eşleşmedir. Log uzaklıkları yüzde değildir; JS uzaklıkları 0–1 aralığındadır. "
+                    "Formül uzaklığı sütununda düşük değer daha iyi benzerliği ifade eder. Sıralama yalnızca ilgili formülün mesafesine dayanır; eşitlikte tarih sırası kullanılır. "
+                    "Kapsama oranları her iki maç için ayrı gösterilir, sıralamaya etki etmez. Log uzaklıkları yüzde değildir; JS uzaklıkları 0–1 aralığındadır. "
                     "Geçmiş skorlar tolerans yüzdesinden bağımsız gösterilir; tolerans yalnızca eşleşme tanısıdır. "
                     + " ".join(f"{label}: {description}" for key, label in _prediction_methods.items()
                                for description in [_method_descriptions[key]])
@@ -634,8 +645,8 @@ if current_markets is not None and selected_fixture:
                     "tolerans yüzdesi yalnızca ek eşleşme göstergesidir. "
                     f"Oranlar {len(current_markets)} pazar kimliğinde, 0.001 hassasiyetinde karşılaştırılır. "
                     f"%{PREDICTION_TOLERANCE * 100:.2f} tolerans içindeki pazar sayısı ayrıca gösterilir. "
-                    "Yalnızca referans maçın başlama saatinden önce oynanmış, pazarların en az yarısını paylaşan "
-                    "ve tam zaman skoru bilinen maçlar aday sayılır."
+                    "Yalnızca referans maçın başlama saatinden önce oynanmış, en az bir ortak pazar seçimi bulunan "
+                    "ve tam zaman skoru bilinen maçlar aday sayılır. Kapsama bir eleme koşulu değildir."
                 )
         if st.button("TÜM PAZARLARLA GEÇMİŞ MAÇLARI KARŞILAŞTIR  →", type="primary", use_container_width=True, disabled=not bool(current_markets)):
             with st.spinner("Tüm pazarlar tarihsel açılış oranlarıyla karşılaştırılıyor..."):

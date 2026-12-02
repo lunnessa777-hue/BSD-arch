@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from prediction_similarity import compare_market_sets, jensen_shannon_distance
+from prediction_similarity import compare_market_sets, jensen_shannon_distance, rank_key
 
 
 def identity(market, outcome, period="full_time", line=""):
@@ -64,6 +64,51 @@ class SimilarityFormulaTests(unittest.TestCase):
         result = compare_market_sets(ref, dict(ref))
         self.assertAlmostEqual(result["family_js_distance"], 0.0, places=12)
         self.assertAlmostEqual(result["family_js_penalty_score"], 0.0, places=12)
+
+    def test_two_sided_market_and_family_coverage(self):
+        ref = {
+            identity("1x2", "home"): 2.0,
+            identity("1x2", "draw"): 3.0,
+            identity("1x2", "away"): 4.0,
+            identity("totals", "over"): 2.0,
+            identity("totals", "under"): 2.0,
+        }
+        candidate = {
+            identity("1x2", "home"): 2.1,
+            identity("1x2", "draw"): 3.1,
+            identity("1x2", "away"): 4.1,
+        }
+        result = compare_market_sets(ref, candidate)
+        self.assertEqual(result["common"], 3)
+        self.assertAlmostEqual(result["coverage"], 3 / 5)
+        self.assertAlmostEqual(result["candidate_coverage"], 1.0)
+        self.assertEqual(result["family_count"], 2)
+        self.assertEqual(result["candidate_family_count"], 1)
+        self.assertAlmostEqual(result["family_coverage"], 0.5)
+        self.assertAlmostEqual(result["candidate_family_coverage"], 1.0)
+        self.assertEqual(result["js_eligible_families"], 2)
+        self.assertEqual(result["js_comparable_families"], 1)
+        self.assertAlmostEqual(result["js_family_coverage"], 0.5)
+        self.assertEqual(result["candidate_js_eligible_families"], 1)
+        self.assertAlmostEqual(result["candidate_js_family_coverage"], 1.0)
+
+    def test_coverage_does_not_break_formula_distance_ties(self):
+        lower_coverage = {
+            "mean_log_error": 0.1, "family_mean_log_error": 0.2,
+            "family_js_distance": 0.3, "family_js_penalty_score": 0.4,
+            "coverage": 0.2, "family_coverage": 0.2,
+            "js_family_coverage": 0.2, "exact": 1, "common": 2,
+        }
+        higher_coverage = {
+            **lower_coverage, "coverage": 1.0,
+            "family_coverage": 1.0, "js_family_coverage": 1.0,
+            "exact": 9, "common": 20,
+        }
+        for method in ("raw_relative", "family_relative", "family_js"):
+            self.assertEqual(
+                rank_key(lower_coverage, method),
+                rank_key(higher_coverage, method),
+            )
 
     def test_js_is_bounded_and_symmetric(self):
         self.assertAlmostEqual(jensen_shannon_distance([0.8, 0.2], [0.2, 0.8]),
