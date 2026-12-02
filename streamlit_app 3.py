@@ -770,6 +770,125 @@ if current_markets is not None and selected_fixture:
                 st.session_state["historical_stats"] = stats
                 st.session_state["searched_market_count"] = len(current_markets)
 
+
+# Retrospective score-cohort replay is intentionally separate from Tahmin Skor.
+# It reproduces the score-conditioned archive studies without changing the
+# prospective prediction model or any of its existing tables.
+if current_markets is not None and selected_fixture:
+    st.markdown("---")
+    st.markdown("#### 03B · Geçmiş skor grubu analizi")
+    st.caption(
+        "Bu ayrı retrospektif analiz, yalnızca arşivde sonucu kesinleşmiş hedef maçlarda açılır. "
+        "Skor, karşılaştırma kohortunu seçer; dört formülün sıralaması yalnızca açılış oranlarıyla hesaplanır. "
+        "Bu bölüm mevcut Tahmin Skor modelini değiştirmez."
+    )
+    try:
+        import historical_score_cohort as _score_cohort
+        _cohort_result = _score_cohort.analyze_selected_fixture(
+            backend,
+            selected_fixture.get("id"),
+            min_coverage=0.50,
+            tolerance=PREDICTION_TOLERANCE,
+        )
+    except Exception as _cohort_exc:
+        _cohort_result = {"available": False, "reason": f"Arşiv analizi çalıştırılamadı: {_cohort_exc}"}
+
+    if not _cohort_result.get("available"):
+        _cohort_reason = _cohort_result.get("reason", "Bu maç için tanımlı skor kohortu bulunmuyor.")
+        if _cohort_result.get("target_score") not in (None, (4, 4), (8, 0)):
+            st.info(_cohort_reason)
+        elif _cohort_result.get("reason"):
+            st.info(_cohort_reason)
+    else:
+        _target_info = _cohort_result["target"]
+        st.success(
+            f"{_target_info['home_team']} – {_target_info['away_team']} · "
+            f"{_target_info['score']} · hedef açılış seçimi: "
+            f"{_target_info['opening_selections']} · uygun geçmiş maç: {_cohort_result['cohort_count']}"
+        )
+        st.caption(
+            "Adaylar hedef başlama saatinden önce oynanmış ve tamamlanmış maçlardır. "
+            "En az %50 hedef market kapsaması aranır. Eşleşme yüzdeleri ortak seçimler üzerinden; "
+            "düzeltilmiş yüzdeler hedef maçın tüm açılış seçimleri üzerinden hesaplanır. "
+            "Tolerans, formül sıralamasını değiştirmez."
+        )
+
+        def _cohort_formula_distance(_candidate, _method):
+            if _method == "raw_relative":
+                return f"%{_candidate['mean_relative_error'] * 100:.3f}"
+            if _method == "family_relative":
+                _value = _candidate["family_mean_relative_error"]
+                return f"%{_value * 100:.3f}" if _value != float("inf") else "—"
+            if _method == "family_js":
+                _value = _candidate["family_js_distance"]
+                return f"{_value:.6f}" if _value != float("inf") else "—"
+            _value = _candidate["family_js_penalty_score"]
+            return f"{_value:.6f}" if _value != float("inf") else "—"
+
+        def _cohort_row(_candidate, _method, _rank=1):
+            _errors = _candidate["_errors"]
+            _common = _candidate["common"]
+            _total = _candidate["target_markets"]
+            _matched = sum(_error <= PREDICTION_TOLERANCE for _error in _errors)
+            _match_pct = _matched / _common * 100.0 if _common else 0.0
+            _adjusted_pct = _matched / _total * 100.0 if _total else 0.0
+            return {
+                "Formül": _method,
+                "Sıra": _rank,
+                "Geçmiş maç": f"{_candidate['home_team']} – {_candidate['away_team']}",
+                "Skor": _candidate["score"],
+                "Formül uzaklığı": _cohort_formula_distance(_candidate, _method),
+                f"Eşleşme % (±%{PREDICTION_TOLERANCE * 100:.3f})": f"{_match_pct:.2f}%",
+                f"Düzeltilmiş % (±%{PREDICTION_TOLERANCE * 100:.3f})": f"{_adjusted_pct:.2f}%",
+                "Eşleşme % (±%1,750)": f"{_candidate['match_pct_at_1p75']:.2f}%",
+                "Eşleşme % (±%2,189)": f"{_candidate['match_pct_at_2p189']:.2f}%",
+                "Eşleşme % (±%2,366)": f"{_candidate['match_pct_at_2p366']:.2f}%",
+                "Eşleşme % (±%3,737)": f"{_candidate['match_pct_at_3p737']:.2f}%",
+                "Pazar kapsamı": f"{_candidate['coverage_pct']:.2f}%",
+                "Ortak seçim": f"{_common}/{_total}",
+                "%50 eşleşme toleransı": f"%{_candidate['tolerance_for_50pct_pct']:.3f}",
+                "%70 eşleşme toleransı": f"%{_candidate['tolerance_for_70pct_pct']:.3f}",
+                "Tarih": _candidate.get("date") or "—",
+            }
+
+        if _target_info["score"] == "4-4":
+            st.markdown("##### Atalanta – Inter: skor gruplarına göre dört formül")
+            for _score_group in _cohort_result["allowed_scores"]:
+                st.markdown(f"**Geçmiş skor grubu: {_score_group}**")
+                _rows = []
+                for _method in _cohort_result["methods"]:
+                    _ranked = _cohort_result["groups"].get(_score_group, {}).get(_method, [])
+                    if _ranked:
+                        _rows.append(_cohort_row(_ranked[0], _method))
+                if _rows:
+                    st.dataframe(_rows, use_container_width=True, hide_index=True)
+                else:
+                    st.caption("Bu skor grubunda %50 market kapsamı şartını geçen geçmiş maç bulunamadı.")
+        elif _target_info["score"] == "8-0":
+            st.markdown("##### Fenerbahçe – Eyüpspor: dört formülün skor kohortu sıralaması")
+            st.caption(
+                "Skor kohortu: 8–0, 7–0, 8–1 ve 7–1. Her formül kendi ölçüsüne göre "
+                "bu birleşik kohorttaki en yakın geçmiş maçı seçer."
+            )
+            _rows = []
+            for _method in _cohort_result["methods"]:
+                _ranked = _cohort_result["aggregate"].get(_method, [])
+                if _ranked:
+                    _rows.append(_cohort_row(_ranked[0], _method))
+            if _rows:
+                st.dataframe(_rows, use_container_width=True, hide_index=True)
+            else:
+                st.info("Skor kohortunda gösterilecek aday bulunamadı.")
+
+        st.caption(
+            "Formül uzaklığı düşük olduğunda aday o formüle göre daha yakındır. "
+            "raw_relative ve family_relative yüzde göreli farktır; family_js ve family_js_penalty "
+            "normalize Jensen–Shannon uzaklığı ve kapsama cezasıdır. "
+            "Eşleşme yüzdesi dört formülde de aynı adayın açılış oranı farklarından hesaplanır; "
+            "formüller aday sıralamasını belirler. Bu, gerçekleşmiş skorla seçilmiş retrospektif "
+            "bir kohorttur; ileriye dönük tahmin başarısı kanıtı değildir."
+        )
+
 def _score_result(home, away):
     """Return 1/X/2 for a score pair, or None when either score is missing."""
     try:
