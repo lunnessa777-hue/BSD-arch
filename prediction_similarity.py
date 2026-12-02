@@ -126,7 +126,20 @@ def compare_market_sets(reference, candidate):
 
     family_count = len(ref_families)
     family_coverage = family_hits / family_count if family_count else 0.0
-    js_coverage = len(js_distances) / js_eligible if js_eligible else 0.0
+    candidate_family_count = len(old_families)
+    candidate_family_hits = sum(
+        1 for family, outcomes in old_families.items()
+        if set(outcomes) & set(ref_families.get(family, {}))
+    )
+    candidate_family_coverage = (
+        candidate_family_hits / candidate_family_count if candidate_family_count else 0.0
+    )
+    js_comparable_families = len(js_distances)
+    js_coverage = js_comparable_families / js_eligible if js_eligible else 0.0
+    candidate_js_eligible = sum(1 for outcomes in old_families.values() if len(outcomes) >= 2)
+    candidate_js_coverage = (
+        js_comparable_families / candidate_js_eligible if candidate_js_eligible else 0.0
+    )
     mean_js = sum(js_distances) / len(js_distances) if js_distances else float("inf")
     # Missing/incomplete eligible families are assigned distance 1, the
     # maximum of the normalized JS metric. No hand-picked penalty constants.
@@ -139,8 +152,17 @@ def compare_market_sets(reference, candidate):
         "common": common,
         "total": total,
         "coverage": common / total,
+        "candidate_total": len(old),
+        "candidate_coverage": common / len(old) if old else 0.0,
+        "family_count": family_count,
         "family_coverage": family_coverage,
+        "candidate_family_count": candidate_family_count,
+        "candidate_family_coverage": candidate_family_coverage,
+        "js_eligible_families": js_eligible,
+        "js_comparable_families": js_comparable_families,
         "js_family_coverage": js_coverage,
+        "candidate_js_eligible_families": candidate_js_eligible,
+        "candidate_js_family_coverage": candidate_js_coverage,
         "exact": exact,
         "mean_log_error": sum(log_errors) / common,
         "mean_relative_error": sum(relative_errors) / common,
@@ -157,25 +179,11 @@ def compare_market_sets(reference, candidate):
 
 
 def rank_key(metrics, method):
-    """Deterministic ranking key; lower distance always ranks first."""
-    coverage = metrics["coverage"]
-    family_coverage = metrics["family_coverage"]
-    js_coverage = metrics["js_family_coverage"]
-    exact = metrics["exact"]
-    common = metrics["common"]
+    """Rank strictly by the selected formula distance; diagnostics never break ties."""
     if method == "family_relative":
-        return (
-            metrics["family_mean_log_error"], -family_coverage,
-            -coverage, -exact, -common,
-        )
+        return (metrics["family_mean_log_error"],)
     if method == "family_js":
-        return (
-            metrics["family_js_distance"], -js_coverage,
-            -coverage, -exact, -common,
-        )
+        return (metrics["family_js_distance"],)
     if method == "family_js_penalty":
-        return (
-            metrics["family_js_penalty_score"], -js_coverage,
-            -coverage, -exact, -common,
-        )
-    return (metrics["mean_log_error"], -coverage, -exact, -common)
+        return (metrics["family_js_penalty_score"],)
+    return (metrics["mean_log_error"],)
