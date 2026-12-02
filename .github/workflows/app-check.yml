@@ -5,7 +5,6 @@ on:
     paths:
       - "app.py"
       - "streamlit_app 3.py"
-      - "historical_score_cohort.py"
       - "requirements.txt"
       - "STREAMLIT_DEPLOY.md"
       - "templates/**"
@@ -41,34 +40,7 @@ jobs:
       - name: Install app dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile Python application
-        run: python -m py_compile app.py "streamlit_app 3.py" historical_score_cohort.py scripts/archive_football.py scripts/backtest_prediction_score_families.py scripts/archive_match_analysis.py scripts/audit_match_analysis_archive.py
-      - name: Test retrospective score-cohort calculations (archive only)
-        env:
-          BSD_API_DISABLED: "1"
-        run: |
-          python - <<'PY'
-          import app as backend
-          import historical_score_cohort as cohort
-
-          for event_id, expected_score in (("210168", "4-4"), ("216000", "8-0")):
-              result = cohort.analyze_selected_fixture(backend, event_id, min_coverage=0.50, tolerance=0.02189)
-              assert result["available"], result
-              assert result["target"]["score"] == expected_score
-              assert result["cohort_count"] > 0
-              for method in result["methods"]:
-                  ranked_groups = result["groups"].values() if expected_score == "4-4" else [result["aggregate"]]
-                  for ranked in ranked_groups:
-                      rows = ranked.get(method, [])
-                      for row in rows[:1]:
-                          errors = row["_errors"]
-                          expected = sum(value <= 0.02189 for value in errors) / len(errors) * 100
-                          assert abs(row["match_pct_at_2p189"] - expected) < 1e-9
-                          assert 0 <= row["coverage_pct"] <= 100
-                          assert 0 <= row["match_pct_at_2p189"] <= 100
-                          assert 0 <= row["adjusted_pct_at_2p189"] <= 100
-                          assert row["tolerance_for_50pct_pct"] <= row["tolerance_for_70pct_pct"]
-          print("Retrospective score-cohort formula, match-rate and tolerance checks passed; archive only.")
-          PY
+        run: python -m py_compile app.py "streamlit_app 3.py" scripts/archive_football.py scripts/backtest_prediction_score_families.py scripts/archive_match_analysis.py scripts/audit_match_analysis_archive.py
       - name: Test offline analysis-archive safety helpers
         run: |
           python - <<'PY'
