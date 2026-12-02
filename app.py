@@ -812,14 +812,33 @@ def historical_market_index() -> tuple[list[dict], dict]:
         market_prices: dict[str, float] = {}
         for odds_path in item["_odds_paths"]:
             rows = read_gzip_json(odds_path)
-            for price_type, price_field in (
-                ("opening", "opening_decimal_odds"),
-                ("closing", "closing_decimal_odds"),
-            ):
-                prices = _consensus_rows(rows, price_field)
-                for identity, price in prices.items():
+            if not isinstance(rows, list):
+                continue
+            file_prices = {}
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                if row.get("bookmaker_slug") not in (None, "consensus"):
+                    continue
+                if not row.get("market") or not row.get("outcome"):
+                    continue
+                identity = _odds_identity(row)
+                for price_type, price_field in (
+                    ("opening", "opening_decimal_odds"),
+                    ("closing", "closing_decimal_odds"),
+                ):
+                    try:
+                        price = float(row.get(price_field))
+                    except (TypeError, ValueError):
+                        continue
+                    if price <= 1:
+                        continue
                     column_identity = identity if price_type == "opening" else f"{identity}::closing"
-                    market_prices.setdefault(column_identity, float(price["price"]))
+                    # Match _consensus_rows: last duplicate row wins within one file.
+                    file_prices[column_identity] = price
+            for identity, price in file_prices.items():
+                # Match the existing archive merge: first available snapshot wins.
+                market_prices.setdefault(identity, price)
 
         if not market_prices:
             continue
