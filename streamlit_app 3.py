@@ -126,8 +126,6 @@ def show_copy_controls(data, key: str, filename: str) -> None:
     """Expose a complete table as copyable TSV and downloadable CSV."""
     import pandas as pd
 
-    if isinstance(data, pd.io.formats.style.Styler):
-        data = data.data
     frame = data.copy() if isinstance(data, pd.DataFrame) else pd.DataFrame(data)
     if frame.empty:
         return
