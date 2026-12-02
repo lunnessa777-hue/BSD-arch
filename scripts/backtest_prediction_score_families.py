@@ -446,7 +446,6 @@ def main():
         )
     lines += ["", "## Yöntemler", "",
               "- raw_relative: ortak seçimlerde ortalama mutlak log-oran uzaklığı; simetrik ve boyutsuz.",
-              ,
               "- family_relative: aile başına ortak seçimlerin ortalama mutlak log-oran uzaklığı; aileler eşit ağırlıklı.",
               "- family_js: aynı tam sonuç kümesine sahip ailelerde marjdan arındırılmış olasılık dağılımlarını normalize Jensen–Shannon uzaklığıyla karşılaştırır.",
               "- family_js_penalty: her eksik/tam karşılaştırılamayan uygun aileye normalize JS ölçeğinin maksimum uzaklığı (1) atanır.",
