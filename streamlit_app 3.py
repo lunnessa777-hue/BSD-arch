@@ -825,60 +825,73 @@ if current_markets is not None and selected_fixture:
             _value = _candidate["family_js_penalty_score"]
             return f"{_value:.6f}" if _value != float("inf") else "—"
 
-        def _cohort_row(_candidate, _method, _rank=1):
+        def _cohort_tables(_candidate, _method, _rank=1):
             _errors = _candidate["_errors"]
             _common = _candidate["common"]
             _total = _candidate["target_markets"]
             _matched = sum(_error <= PREDICTION_TOLERANCE for _error in _errors)
             _match_pct = _matched / _common * 100.0 if _common else 0.0
             _adjusted_pct = _matched / _total * 100.0 if _total else 0.0
-            return {
+            _match_name = f"{_candidate['home_team']} – {_candidate['away_team']}"
+            _summary = {
                 "Formül": _method,
                 "Sıra": _rank,
-                "Geçmiş maç": f"{_candidate['home_team']} – {_candidate['away_team']}",
+                "Geçmiş maç": _match_name,
                 "Skor": _candidate["score"],
                 "Formül uzaklığı": _cohort_formula_distance(_candidate, _method),
-                f"Eşleşme % (±%{PREDICTION_TOLERANCE * 100:.3f})": f"{_match_pct:.2f}%",
-                f"Düzeltilmiş % (±%{PREDICTION_TOLERANCE * 100:.3f})": f"{_adjusted_pct:.2f}%",
-                "Eşleşme % (±%1,750)": f"{_candidate['match_pct_at_1p75']:.2f}%",
-                "Eşleşme % (±%2,189)": f"{_candidate['match_pct_at_2p189']:.2f}%",
-                "Eşleşme % (±%2,366)": f"{_candidate['match_pct_at_2p366']:.2f}%",
-                "Eşleşme % (±%3,737)": f"{_candidate['match_pct_at_3p737']:.2f}%",
                 "Pazar kapsamı": f"{_candidate['coverage_pct']:.2f}%",
                 "Ortak seçim": f"{_common}/{_total}",
-                "%50 eşleşme toleransı": f"%{_candidate['tolerance_for_50pct_pct']:.3f}",
-                "%70 eşleşme toleransı": f"%{_candidate['tolerance_for_70pct_pct']:.3f}",
                 "Tarih": _candidate.get("date") or "—",
             }
+            _tolerances = {
+                "Formül": _method,
+                "Geçmiş maç": _match_name,
+                "Eşleşme % · 1,750": f"{_candidate['match_pct_at_1p75']:.2f}%",
+                "Eşleşme % · 2,189": f"{_candidate['match_pct_at_2p189']:.2f}%",
+                "Eşleşme % · 2,366": f"{_candidate['match_pct_at_2p366']:.2f}%",
+                "Eşleşme % · 3,737": f"{_candidate['match_pct_at_3p737']:.2f}%",
+                "Düzeltilmiş % · 2,189": f"{_candidate['adjusted_pct_at_2p189']:.2f}%",
+                "%50 eşleşme toleransı": f"%{_candidate['tolerance_for_50pct_pct']:.3f}",
+                "%70 eşleşme toleransı": f"%{_candidate['tolerance_for_70pct_pct']:.3f}",
+            }
+            return _summary, _tolerances
+
+        def _show_cohort_tables(_selected_rows):
+            _summary_rows, _tolerance_rows = [], []
+            for _method, _candidate in _selected_rows:
+                _summary, _tolerances = _cohort_tables(_candidate, _method)
+                _summary_rows.append(_summary)
+                _tolerance_rows.append(_tolerances)
+            if _summary_rows:
+                st.caption("Formül sıralaması ve market kapsamı")
+                st.dataframe(_summary_rows, use_container_width=True, hide_index=True)
+                st.caption("Tolerans yüzdeleri ve gereken eşikler")
+                st.dataframe(_tolerance_rows, use_container_width=True, hide_index=True)
+            else:
+                st.caption("Bu skor grubunda %50 market kapsamı şartını geçen geçmiş maç bulunamadı.")
 
         if _target_info["score"] == "4-4":
             st.markdown("##### Atalanta – Inter: skor gruplarına göre dört formül")
             for _score_group in _cohort_result["allowed_scores"]:
                 st.markdown(f"**Geçmiş skor grubu: {_score_group}**")
-                _rows = []
+                _selected_rows = []
                 for _method in _cohort_result["methods"]:
                     _ranked = _cohort_result["groups"].get(_score_group, {}).get(_method, [])
                     if _ranked:
-                        _rows.append(_cohort_row(_ranked[0], _method))
-                if _rows:
-                    st.dataframe(_rows, use_container_width=True, hide_index=True)
-                else:
-                    st.caption("Bu skor grubunda %50 market kapsamı şartını geçen geçmiş maç bulunamadı.")
+                        _selected_rows.append((_method, _ranked[0]))
+                _show_cohort_tables(_selected_rows)
         elif _target_info["score"] == "8-0":
             st.markdown("##### Fenerbahçe – Eyüpspor: dört formülün skor kohortu sıralaması")
             st.caption(
                 "Skor kohortu: 8–0, 7–0, 8–1 ve 7–1. Her formül kendi ölçüsüne göre "
                 "bu birleşik kohorttaki en yakın geçmiş maçı seçer."
             )
-            _rows = []
+            _selected_rows = []
             for _method in _cohort_result["methods"]:
                 _ranked = _cohort_result["aggregate"].get(_method, [])
                 if _ranked:
-                    _rows.append(_cohort_row(_ranked[0], _method))
-            if _rows:
-                st.dataframe(_rows, use_container_width=True, hide_index=True)
-            else:
-                st.info("Skor kohortunda gösterilecek aday bulunamadı.")
+                    _selected_rows.append((_method, _ranked[0]))
+            _show_cohort_tables(_selected_rows)
 
         st.caption(
             "Formül uzaklığı düşük olduğunda aday o formüle göre daha yakındır. "
