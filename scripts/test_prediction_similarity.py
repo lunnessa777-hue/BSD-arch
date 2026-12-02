@@ -17,9 +17,9 @@ def identity(market, outcome, period="full_time", line=""):
 
 class SimilarityFormulaTests(unittest.TestCase):
     def test_raw_log_distance_is_symmetric(self):
-        ref = {identity("1x2", "home"): 2.0}
-        doubled = {identity("1x2", "home"): 4.0}
-        halved = {identity("1x2", "home"): 1.0}
+        ref = {identity("1x2", "home"): 4.0}
+        doubled = {identity("1x2", "home"): 8.0}
+        halved = {identity("1x2", "home"): 2.0}
         a = compare_market_sets(ref, doubled)
         b = compare_market_sets(ref, halved)
         self.assertAlmostEqual(a["mean_log_error"], b["mean_log_error"], places=12)
