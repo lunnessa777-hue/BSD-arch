@@ -1078,15 +1078,7 @@ with st.container(border=True):
                         "TV benzerliği % (eski)": tv_similarity,
                         "Olasılık farkı %": 1.0 - similarity,
                         "_event_id": str(match.get("event_id", "")),
-                        "_markets": match.get("markets", {}),
-                        "_market_odds": {
-                            label: (
-                                match.get("markets", {}).get(identity, {}).get("price")
-                                if match.get("markets", {}).get(identity) is not None
-                                else None
-                            )
-                            for identity, label in reference_market_columns.items()
-                        },
+                        "_market_map": match.get("markets", {}),
                     })
 
                 # Rank strictly by the unmodified odds-profile similarity.
@@ -1166,6 +1158,19 @@ with st.container(border=True):
                         use_container_width=True,
                         hide_index=True,
                     )
+
+                # Only materialize individual odds cells for the 500 rows shown.
+                # The full archive remains in compact arrays, not duplicated dicts.
+                for _row in comparison_rows[:500]:
+                    _market_map = _row.get("_market_map", {})
+                    _row["_market_odds"] = {
+                        label: (
+                            _market_map.get(identity, {}).get("price")
+                            if _market_map.get(identity) is not None
+                            else None
+                        )
+                        for identity, label in reference_market_columns.items()
+                    }
 
                 display_rows = []
                 for rank, row in enumerate(comparison_rows[:500], start=1):

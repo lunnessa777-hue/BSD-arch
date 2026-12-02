@@ -41,6 +41,30 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Compile Python application
         run: python -m py_compile app.py "streamlit_app 3.py" scripts/archive_football.py scripts/backtest_prediction_score_families.py scripts/archive_match_analysis.py scripts/audit_match_analysis_archive.py
+      - name: Test compact historical odds storage
+        run: |
+          python - <<'PY'
+          from array import array
+          import app
+
+          catalog = ['["1x2","full_time","","home",""]', '["1x2","full_time","","away",""]::closing']
+          lookup = {identity: index for index, identity in enumerate(catalog)}
+          compact = app.CompactMarketMap(
+              array("I", [0, 1]),
+              array("d", [1.234, 2.345]),
+              catalog,
+              lookup,
+          )
+          assert len(compact) == 2
+          assert compact.get(catalog[0])["price"] == 1.234
+          assert compact.get(catalog[1])["price"] == 2.345
+          assert compact.get("missing") is None
+          rows = list(compact.items())
+          assert rows[0][1]["price_type"] == "opening"
+          assert rows[1][1]["price_type"] == "closing"
+          assert len(list(compact)) == 2
+          print("Compact archive odds storage checks passed; no API requests made.")
+          PY
       - name: Test offline analysis-archive safety helpers
         run: |
           python - <<'PY'

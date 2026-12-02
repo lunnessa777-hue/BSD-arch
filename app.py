@@ -2,6 +2,8 @@
 """BSD Analytics: private Historical Match Finder web application."""
 from __future__ import annotations
 import gzip, hashlib, hmac, json, os, re, secrets, unicodedata
+from array import array
+from bisect import bisect_left
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from datetime import timedelta
 from functools import lru_cache
@@ -686,19 +688,59 @@ def get_archived_market_odds(event_id: int | str, archive_type: str = "upcoming"
     return {}
 
 
+class CompactMarketMap:
+    """Read-only odds mapping backed by compact numeric arrays.
+
+    Market identities are shared across all matches. Each match stores only
+    integer identity references and float64 prices instead of millions of
+    per-selection Python dictionaries.
+    """
+    __slots__ = ("_ids", "_prices", "_identity_catalog", "_identity_lookup")
+
+    def __init__(self, identity_ids, prices, identity_catalog, identity_lookup):
+        self._ids = identity_ids
+        self._prices = prices
+        self._identity_catalog = identity_catalog
+        self._identity_lookup = identity_lookup
+
+    def __len__(self):
+        return len(self._ids)
+
+    def __iter__(self):
+        for identity_id in self._ids:
+            yield self._identity_catalog[identity_id]
+
+    def get(self, identity, default=None):
+        identity_id = self._identity_lookup.get(str(identity))
+        if identity_id is None:
+            return default
+        position = bisect_left(self._ids, identity_id)
+        if position >= len(self._ids) or self._ids[position] != identity_id:
+            return default
+        return {"price": self._prices[position]}
+
+    def items(self):
+        for identity_id, price in zip(self._ids, self._prices):
+            identity = self._identity_catalog[identity_id]
+            yield identity, {
+                "price": price,
+                "price_type": "closing" if identity.endswith("::closing") else "opening",
+            }
+
+
 @lru_cache(maxsize=1)
 def historical_market_index() -> tuple[list[dict], dict]:
-    """Index archived matches, merging duplicate snapshots by event ID.
+    """Build a compact, cached index of archived opening and closing odds.
 
-    Overlapping archive windows can contain the same fixture more than once.
-    Prefer the snapshot with the most complete score data, while merging
-    available opening-market selections from every copy.
+    Event metadata and odds-file paths are collected first. Odds are then
+    loaded one fixture at a time and packed into numeric arrays, avoiding a
+    resident Python dict for every market selection in the full archive.
     """
-    by_event: dict[str, dict] = {}
     stats = {"event_files": 0, "events_seen": 0, "indexed": 0, "market_selections": 0}
     if not DATA_ROOT.exists():
         return [], stats
 
+    by_event: dict[str, dict] = {}
     for event_file in sorted(DATA_ROOT.rglob("events.json.gz")):
         if event_file.parent.name == "upcoming":
             continue
@@ -722,6 +764,7 @@ def historical_market_index() -> tuple[list[dict], dict]:
             score_fields = sum(value is not None for value in (ft_home, ft_away, ht_home, ht_away))
             status = str(get_value(event, "status") or "").strip().lower()
             completed = status in {"finished", "complete", "completed", "ended", "ft", "full_time"}
+            odds_path = odds_dir / f"{event_id}.json.gz"
             candidate = {
                 "event_id": event_id,
                 "date": get_value(event, "event_date", "date", "kickoff_at"),
@@ -735,54 +778,93 @@ def historical_market_index() -> tuple[list[dict], dict]:
                 "status": get_value(event, "status"),
                 "_score_fields": score_fields,
                 "_completed": completed,
-                "markets": {},
+                "_odds_paths": [odds_path],
+                "_odds_path_keys": {str(odds_path)},
             }
 
             existing = by_event.get(event_key)
             if existing is None:
                 by_event[event_key] = candidate
-                existing = candidate
-            else:
-                # Retain the better score/status snapshot; fill other metadata
-                # from duplicate snapshots without replacing populated values.
-                old_rank = (existing["_score_fields"], existing["_completed"])
-                new_rank = (candidate["_score_fields"], candidate["_completed"])
-                if new_rank > old_rank:
-                    old_markets = existing["markets"]
-                    existing.update(candidate)
-                    existing["markets"] = old_markets
-                for field in ("date", "league", "home_team", "away_team", "status"):
-                    if existing.get(field) in (None, "") and candidate.get(field) not in (None, ""):
-                        existing[field] = candidate[field]
+                continue
 
-            rows = read_gzip_json(odds_dir / f"{event_id}.json.gz")
-            # Keep opening and closing prices as distinct columns. The market
-            # identity remains paired with its own outcome/period/line.
-            for price_type, price_field in (
-                ("opening", "opening_decimal_odds"),
-                ("closing", "closing_decimal_odds"),
-            ):
-                prices = _consensus_rows(rows, price_field)
-                for identity, price in prices.items():
-                    # Keep opening keys unchanged for the existing match-ranking
-                    # workflow; closing prices use a separate, collision-safe key.
-                    column_identity = identity if price_type == "opening" else f"{identity}::closing"
-                    existing["markets"].setdefault(
-                        column_identity,
-                        {**price, "price_type": price_type},
-                    )
+            old_rank = (existing["_score_fields"], existing["_completed"])
+            new_rank = (candidate["_score_fields"], candidate["_completed"])
+            if new_rank > old_rank:
+                odds_paths = existing["_odds_paths"]
+                odds_path_keys = existing["_odds_path_keys"]
+                existing.update(candidate)
+                existing["_odds_paths"] = odds_paths
+                existing["_odds_path_keys"] = odds_path_keys
 
+            if str(odds_path) not in existing["_odds_path_keys"]:
+                existing["_odds_path_keys"].add(str(odds_path))
+                existing["_odds_paths"].append(odds_path)
+
+            for field in ("date", "league", "home_team", "away_team", "status"):
+                if existing.get(field) in (None, "") and candidate.get(field) not in (None, ""):
+                    existing[field] = candidate[field]
+
+    identity_catalog: list[str] = []
+    identity_lookup: dict[str, int] = {}
     matches = []
-    for item in by_event.values():
-        item.pop("_score_fields", None)
-        item.pop("_completed", None)
-        if not item["markets"]:
-            continue
-        stats["indexed"] += 1
-        stats["market_selections"] += len(item["markets"])
-        matches.append(item)
 
-    matches.sort(key=lambda item: str(item.get("date") or ""), reverse=True)
+    for item in by_event.values():
+        market_prices: dict[str, float] = {}
+        for odds_path in item["_odds_paths"]:
+            rows = read_gzip_json(odds_path)
+            if not isinstance(rows, list):
+                continue
+            file_prices = {}
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                if row.get("bookmaker_slug") not in (None, "consensus"):
+                    continue
+                if not row.get("market") or not row.get("outcome"):
+                    continue
+                identity = _odds_identity(row)
+                for price_type, price_field in (
+                    ("opening", "opening_decimal_odds"),
+                    ("closing", "closing_decimal_odds"),
+                ):
+                    try:
+                        price = float(row.get(price_field))
+                    except (TypeError, ValueError):
+                        continue
+                    if price <= 1:
+                        continue
+                    column_identity = identity if price_type == "opening" else f"{identity}::closing"
+                    # Match _consensus_rows: last duplicate row wins within one file.
+                    file_prices[column_identity] = price
+            for identity, price in file_prices.items():
+                # Match the existing archive merge: first available snapshot wins.
+                market_prices.setdefault(identity, price)
+
+        if not market_prices:
+            continue
+
+        packed = []
+        for identity, price in market_prices.items():
+            identity_id = identity_lookup.get(identity)
+            if identity_id is None:
+                identity_id = len(identity_catalog)
+                identity_catalog.append(identity)
+                identity_lookup[identity] = identity_id
+            packed.append((identity_id, price))
+        packed.sort(key=lambda pair: pair[0])
+
+        record = {key: value for key, value in item.items() if not key.startswith("_")}
+        record["markets"] = CompactMarketMap(
+            array("I", (pair[0] for pair in packed)),
+            array("d", (pair[1] for pair in packed)),
+            identity_catalog,
+            identity_lookup,
+        )
+        stats["indexed"] += 1
+        stats["market_selections"] += len(packed)
+        matches.append(record)
+
+    matches.sort(key=lambda match: str(match.get("date") or ""), reverse=True)
     return matches, stats
 
 def rank_historical_market_matches(
