@@ -1247,7 +1247,7 @@ with st.container(border=True):
                             "Retrospektif puan": "{:.1%}",
                             "TV benzerliği % (eski)": "{:.1%}",
                             "Olasılık farkı %": "{:.1%}",
-                        }),
+                        }, na_rep="—"),
                         use_container_width=True, hide_index=True, height=560,
                     )
                 else:
