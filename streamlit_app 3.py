@@ -815,6 +815,24 @@ with st.container(border=True):
         "Seçilen maçın market olasılık profili, arşivdeki tamamlanmış maçların profilleriyle karşılaştırılır. "
         "Eski rakam-permütasyon ve son-hane kuralları bu bölümden kaldırılmıştır."
     )
+    blind_test_mode = False
+    if selected_fixture and selected_fixture.get("archive_type") == "historical":
+        blind_test_mode = st.checkbox(
+            "KÖR TEST: Hedef maçın skorunu analizden tamamen gizle",
+            value=False,
+            key="market_profile_blind_test_v1",
+            help=(
+                "Açıldığında hedef maçın skor alanları analiz katmanına aktarılmaz. "
+                "Retrospektif formül kapatılır; sıralama yalnızca açılış market oranlarıyla yapılır."
+            ),
+        )
+        if blind_test_mode:
+            st.success(
+                "KÖR TEST AKTİF: Hedef maçın skoru sıralama, formül, önbellek anahtarı "
+                "ve JS karşılaştırma çıktısına dahil edilmiyor."
+            )
+    else:
+        st.caption("Kör test için arşivden tamamlanmış tarihsel bir maç seç.")
     with st.spinner("Arşivdeki market profilleri hazırlanıyor..."):
         market_matches, market_stats = backend.historical_market_index()
 
@@ -853,6 +871,13 @@ with st.container(border=True):
             )
             if reference_match:
                 reference_prices = reference_match.get("markets", {})
+                if blind_test_mode:
+                    # Keep only pre-match market data and kickoff metadata.
+                    # Target result/status fields are deliberately discarded here.
+                    reference_match = {
+                        "markets": reference_prices,
+                        "date": reference_match.get("date"),
+                    }
             else:
                 reference_prices = {
                     str(identity): {**item, "price_type": "opening"}
@@ -949,19 +974,26 @@ with st.container(border=True):
                 if target_cutoff is None:
                     st.warning("Referans maçın geçerli tarihi bulunamadığı için kronolojik karşılaştırma yapılamıyor.")
 
-                target_status = str(
-                    (reference_match or {}).get("status")
-                    or selected_fixture.get("status")
-                    or ""
-                ).strip().lower()
-                target_home_score = (reference_match or {}).get("home_score")
-                target_away_score = (reference_match or {}).get("away_score")
-                retrospective_mode = bool(
-                    selected_fixture.get("archive_type") == "historical"
-                    and target_status in COMPLETED_STATUSES
-                    and target_home_score is not None
-                    and target_away_score is not None
-                )
+                if blind_test_mode:
+                    # Do not read target status or target score in blind-test mode.
+                    target_status = ""
+                    target_home_score = None
+                    target_away_score = None
+                    retrospective_mode = False
+                else:
+                    target_status = str(
+                        (reference_match or {}).get("status")
+                        or selected_fixture.get("status")
+                        or ""
+                    ).strip().lower()
+                    target_home_score = (reference_match or {}).get("home_score")
+                    target_away_score = (reference_match or {}).get("away_score")
+                    retrospective_mode = bool(
+                        selected_fixture.get("archive_type") == "historical"
+                        and target_status in COMPLETED_STATUSES
+                        and target_home_score is not None
+                        and target_away_score is not None
+                    )
 
                 # Cache the expensive archive-wide comparison for this reference
                 # fixture. Streamlit reruns caused by filters reuse the computed rows.
@@ -976,8 +1008,9 @@ with st.container(border=True):
                 comparison_cache_key = (
                     str(selected_fixture.get("id")),
                     str(target_date_value),
-                    str(target_home_score),
-                    str(target_away_score),
+                    "BLIND" if blind_test_mode else str(target_home_score),
+                    "BLIND" if blind_test_mode else str(target_away_score),
+                    blind_test_mode,
                     retrospective_mode,
                     reference_signature,
                     len(market_matches),
@@ -1171,7 +1204,7 @@ with st.container(border=True):
     st.caption(
         "Maç öncesi puan = %95 profil benzerliği + %5 market kapsamı. "
         "Referans maç tamamlanmış tarihsel bir maçsa retrospektif puan = %77,5 profil benzerliği + %5 kapsam + %17,5 skor benzerliği. "
-        "Retrospektif puan gelecek maç tahmini değildir."
+        "Kör testte hedef skor analizden çıkarılır ve yalnızca maç öncesi yöntemler kullanılabilir."
     )
     if comparison_rows:
         import pandas as pd
@@ -1179,7 +1212,12 @@ with st.container(border=True):
             f"Referans: {selected_fixture.get('home_team')} – {selected_fixture.get('away_team')} · "
             f"{len(reference_profile):,} açılış market profili · {len(comparison_rows):,} uygun tarihsel maç."
         )
-        if retrospective_mode:
+        if blind_test_mode:
+            st.success(
+                "KÖR TEST: Hedef maçın gerçekleşmiş skoru bu analizde okunmuyor. "
+                "Retrospektif formül devre dışı; sıralama yalnızca maç öncesi market verileriyle yapılıyor."
+            )
+        elif retrospective_mode:
             st.info(
                 "RETROSPEKTİF MOD: Referans maçın gerçekleşmiş skoru biliniyor. "
                 "Sıralama 77,5% JS + 5% kapsam + 17,5% skor benzerliği ile yapılır. "
@@ -1270,8 +1308,12 @@ with st.container(border=True):
                 reverse=True,
             )
 
-            st.markdown("##### Seçilen yöntemin formülü ve referans maç sonucu")
-            if selected_fixture.get("archive_type") == "historical":
+            st.markdown(
+                "##### Seçilen yöntemin formülü"
+                if blind_test_mode
+                else "##### Seçilen yöntemin formülü ve referans maç sonucu"
+            )
+            if selected_fixture.get("archive_type") == "historical" and not blind_test_mode:
                 target_score_text = (
                     f"{target_home_score}–{target_away_score}"
                     if target_home_score is not None and target_away_score is not None
@@ -1324,7 +1366,7 @@ with st.container(border=True):
                 + (
                     "Retrospektif modda skor benzerliği sıralamanın bir parçasıdır; bu sonuç gelecek maç tahmini değildir."
                     if retrospective_mode else
-                    "Maç öncesi modda skorlar sıralamayı etkilemez; bu dağılım tahmin olasılığı değildir."
+                    "Maç öncesi modda geçmiş aday skorları sıralamayı etkilemez; bu dağılım tahmin olasılığı değildir."
                 )
             )
             st.dataframe(
