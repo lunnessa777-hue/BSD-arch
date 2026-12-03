@@ -1175,48 +1175,150 @@ with st.container(border=True):
     )
     if comparison_rows:
         import pandas as pd
-        js_display_rows = []
-        for rank, row in enumerate(comparison_rows[:500], start=1):
-            js_display_rows.append({
-                "Sıra": rank,
-                "Tarih": row["Tarih"],
-                "Lig": row["Lig"],
-                "Ev sahibi": row["Ev sahibi"],
-                "Deplasman": row["Deplasman"],
-                "MS skoru": row["MS Skoru"],
-                "Ortak market": row["Ortak market"],
-                "Referans market": row["Referans market"],
-                "Market kapsamı %": row["Market kapsamı %"],
-                "Market ailesi": row["Karşılaştırılan market ailesi"],
-                "JS A %": row["JS A %"],
-                "JS B %": row["JS B %"],
-                "Profil benzerliği %": row["Profil benzerliği %"],
-                "Maç öncesi puan": row["Maç öncesi puan"],
-                "Skor uzaklığı": row["Skor uzaklığı"],
-                "Skor benzerliği": row["Skor benzerliği"],
-                "Retrospektif puan": row["Retrospektif puan"],
-            })
-        js_frame = pd.DataFrame(js_display_rows)
-        st.dataframe(
-            js_frame.style.format({
-                "Market kapsamı %": "{:.1%}",
-                "JS A %": "{:.1%}",
-                "JS B %": "{:.1%}",
-                "Profil benzerliği %": "{:.1%}",
-                "Maç öncesi puan": "{:.1%}",
-                "Skor benzerliği": "{:.1%}",
-                "Retrospektif puan": "{:.1%}",
-            }, na_rep="—"),
-            use_container_width=True,
-            hide_index=True,
-            height=560,
-        )
         st.caption(
-            f"{len(comparison_rows):,} uygun tarihsel maç hesaplandı; tabloda en yüksek sıralı ilk "
-            f"{min(len(comparison_rows), 500):,} maç gösteriliyor. Puanlar tahmin olasılığı değildir."
+            f"Referans: {selected_fixture.get('home_team')} – {selected_fixture.get('away_team')} · "
+            f"{len(reference_profile):,} açılış market profili · {len(comparison_rows):,} uygun tarihsel maç."
         )
-    else:
-        st.info("JS A / JS B karşılaştırmasını görmek için önce 01 ve 02. bölümlerde bir referans maç seçip oranlarını yükle.")
+        if retrospective_mode:
+            st.info(
+                "RETROSPEKTİF MOD: Referans maçın gerçekleşmiş skoru biliniyor. "
+                "Sıralama 77,5% JS + 5% kapsam + 17,5% skor benzerliği ile yapılır. "
+                "Bu mod yalnızca geçmiş maç analizi içindir; maç öncesi tahmin değildir."
+            )
+        else:
+            st.caption(
+                "MAÇ ÖNCESİ MOD: Sıralama yalnızca açılış oranlarından hesaplanır: "
+                "95% JS + 5% market kapsamı. Geçmiş maç skorları sıralamaya dahil edilmez."
+            )
+        st.caption(
+            "JS, profil bazında ortalama benzerlik (A) ile market + periyot ailesi dengeli "
+            "benzerliğin (B) ortalamasıdır. Yalnızca aynı market, periyot, çizgi, push ve eksiksiz "
+            "sonuç kümesi karşılaştırılır. En az 50% ortak profil ve en az 75% hedef kapsamı gerekir. "
+            "Yalnızca hedef maçtan önceki tamamlanmış maçlar değerlendirilir."
+        )
+
+        filter_a, filter_b, filter_c = st.columns(3)
+        with filter_a:
+            league_values = sorted(
+                {str(row["Lig"]) for row in comparison_rows if row["Lig"] != "—"},
+                key=str.casefold,
+            )
+            chosen_leagues = st.multiselect(
+                "Lig filtresi", league_values, key="market_profile_leagues"
+            )
+        with filter_b:
+            home_values = sorted(
+                {str(row["Ev sahibi"]) for row in comparison_rows}, key=str.casefold
+            )
+            chosen_home = st.selectbox(
+                "Ev sahibi filtresi", ["Tümü"] + home_values, key="market_profile_home"
+            )
+        with filter_c:
+            away_values = sorted(
+                {str(row["Deplasman"]) for row in comparison_rows}, key=str.casefold
+            )
+            chosen_away = st.selectbox(
+                "Deplasman filtresi", ["Tümü"] + away_values, key="market_profile_away"
+            )
+
+        filtered_comparison_rows = comparison_rows
+        if chosen_leagues:
+            filtered_comparison_rows = [
+                row for row in filtered_comparison_rows if row["Lig"] in chosen_leagues
+            ]
+        if chosen_home != "Tümü":
+            filtered_comparison_rows = [
+                row for row in filtered_comparison_rows if row["Ev sahibi"] == chosen_home
+            ]
+        if chosen_away != "Tümü":
+            filtered_comparison_rows = [
+                row for row in filtered_comparison_rows if row["Deplasman"] == chosen_away
+            ]
+        st.caption(
+            f"Filtre sonucu: {len(filtered_comparison_rows):,} / {len(comparison_rows):,} maç"
+        )
+
+        if filtered_comparison_rows:
+            st.markdown("##### En yakın geçmiş maçların skor dağılımı")
+            score_sample_size = st.selectbox(
+                "Skor dağılımı için en yakın maç sayısı",
+                [10, 20, 50, 100],
+                index=1,
+                key="market_profile_score_sample_size_v2",
+            )
+            nearest_rows = filtered_comparison_rows[:score_sample_size]
+            score_counts = defaultdict(int)
+            for item in nearest_rows:
+                score_counts[item["MS Skoru"]] += 1
+            score_rows = [
+                {
+                    "Maç sonu skoru": score,
+                    "Adet": count,
+                    "Örneklem içindeki pay %": count / len(nearest_rows),
+                }
+                for score, count in sorted(
+                    score_counts.items(), key=lambda pair: (-pair[1], pair[0])
+                )
+            ]
+            st.caption(
+                f"İlk {len(nearest_rows)} sıralanmış tarihsel maçın gerçekleşmiş skor dağılımı. "
+                + (
+                    "Retrospektif modda skor benzerliği sıralamanın bir parçasıdır; bu sonuç gelecek maç tahmini değildir."
+                    if retrospective_mode else
+                    "Maç öncesi modda skorlar sıralamayı etkilemez; bu dağılım tahmin olasılığı değildir."
+                )
+            )
+            st.dataframe(
+                pd.DataFrame(score_rows).style.format(
+                    {"Örneklem içindeki pay %": "{:.1%}"}
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            js_display_rows = []
+            for rank, row in enumerate(filtered_comparison_rows[:500], start=1):
+                js_display_rows.append({
+                    "Sıra": rank,
+                    "Tarih": row["Tarih"],
+                    "Lig": row["Lig"],
+                    "Ev sahibi": row["Ev sahibi"],
+                    "Deplasman": row["Deplasman"],
+                    "MS skoru": row["MS Skoru"],
+                    "Ortak market": row["Ortak market"],
+                    "Referans market": row["Referans market"],
+                    "Market kapsamı %": row["Market kapsamı %"],
+                    "Market ailesi": row["Karşılaştırılan market ailesi"],
+                    "JS A %": row["JS A %"],
+                    "JS B %": row["JS B %"],
+                    "Profil benzerliği %": row["Profil benzerliği %"],
+                    "Maç öncesi puan": row["Maç öncesi puan"],
+                    "Skor uzaklığı": row["Skor uzaklığı"],
+                    "Skor benzerliği": row["Skor benzerliği"],
+                    "Retrospektif puan": row["Retrospektif puan"],
+                })
+            js_frame = pd.DataFrame(js_display_rows)
+            st.dataframe(
+                js_frame.style.format({
+                    "Market kapsamı %": "{:.1%}",
+                    "JS A %": "{:.1%}",
+                    "JS B %": "{:.1%}",
+                    "Profil benzerliği %": "{:.1%}",
+                    "Maç öncesi puan": "{:.1%}",
+                    "Skor benzerliği": "{:.1%}",
+                    "Retrospektif puan": "{:.1%}",
+                }, na_rep="—"),
+                use_container_width=True,
+                hide_index=True,
+                height=560,
+            )
+            st.caption(
+                f"{len(comparison_rows):,} uygun tarihsel maç hesaplandı; tabloda filtreye uyan ilk "
+                f"{min(len(filtered_comparison_rows), 500):,} maç gösteriliyor. Puanlar tahmin olasılığı değildir."
+            )
+        else:
+            st.info("Seçilen filtrelerle karşılaştırılabilir tarihsel maç bulunamadı.")
+
 
 st.divider()
 st.markdown("#### Arşiv yönetimi")
