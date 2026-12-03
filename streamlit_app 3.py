@@ -1285,14 +1285,14 @@ with st.container(border=True):
                 st.write("**Sıralama:** JS B = önce her market + periyot ailesinin ortalaması, ardından aile ortalamalarının eşit ağırlıklı ortalaması.")
                 st.caption("JS B tek başına sıralama ölçütüdür; market kapsamı ayrıca raporlanır.")
             elif selected_analysis == "JS ortalaması · A + B":
-                st.latex(r"JS = \\frac{JS_A + JS_B}{2}")
+                st.latex(r"JS = \frac{JS_A + JS_B}{2}")
                 st.caption("Sıralama JS A ve JS B'nin aritmetik ortalamasına göre yapılır.")
             elif selected_analysis == "Maç öncesi formül":
-                st.latex(r"PreMatch = 0.95 \\times JS + 0.05 \\times Coverage")
+                st.latex(r"PreMatch = 0.95 \times JS + 0.05 \times Coverage")
                 st.caption("Yalnızca açılış oranları kullanılır. Gerçekleşen skor sıralamaya dahil edilmez.")
             else:
-                st.latex(r"Retrospektif = 0.775 \\times JS + 0.05 \\times Coverage + 0.175 \\times ScoreSimilarity")
-                st.latex(r"ScoreSimilarity = e^{-0.50d}, \\quad d = |H_a-H_t| + |A_a-A_t|")
+                st.latex(r"Retrospektif = 0.775 \times JS + 0.05 \times Coverage + 0.175 \times ScoreSimilarity")
+                st.latex(r"ScoreSimilarity = e^{-0.50d}, \quad d = |H_a-H_t| + |A_a-A_t|")
                 st.caption("Bu formül yalnızca tamamlanmış referans maçlarda kullanılabilir; gerçekleşen skor benzerliğini sıralamaya katar ve gelecek maç tahmini değildir.")
 
             st.caption(
