@@ -909,112 +909,227 @@ with st.container(border=True):
 
         comparison_rows = []
         if reference_prices:
-            available_types = {
-                "closing" if str(identity).endswith("::closing") else "opening"
-                for identity in reference_prices
-            }
-            if len(available_types) > 1:
-                selected_price_type = st.selectbox(
-                    "Karşılaştırma oranı",
-                    ["opening", "closing"],
-                    format_func=lambda value: "Açılış oranları" if value == "opening" else "Kapanış oranları",
-                    key="market_profile_price_type_v2",
-                )
-            else:
-                selected_price_type = next(iter(available_types))
+            # Validated system uses opening odds only; closing prices are excluded.
+            selected_price_type = "opening"
             reference_profile = _build_profile(reference_prices, selected_price_type)
             reference_market_columns = {}
             for identity, item in reference_prices.items():
                 identity = str(identity)
-                is_closing = identity.endswith("::closing")
-                if ("closing" if is_closing else "opening") == selected_price_type:
+                if not identity.endswith("::closing"):
                     reference_market_columns[identity] = _market_column_label(identity, item)
+
             if not reference_profile:
-                st.warning("Referans maçta normalize edilebilecek en az iki sonuçlu market bulunamadı.")
+                st.warning("Referans maçta açılış oranlarından normalize edilebilecek en az iki sonuçlu market bulunamadı.")
             else:
-                min_coverage = st.slider(
-                    "Asgari ortak market kapsamı",
-                    min_value=0.25, max_value=1.0, value=0.50, step=0.05,
-                    format="%.0f%%",
-                    key="market_profile_min_coverage",
+                import math
+                from datetime import datetime, timezone
+
+                MIN_COMMON_PROFILE_RATIO = 0.50
+                MIN_PROFILE_COVERAGE = 0.75
+                COMPLETED_STATUSES = {"finished", "complete", "completed", "ended", "ft", "full_time"}
+
+                def _profile_datetime(value):
+                    if value in (None, ""):
+                        return None
+                    try:
+                        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+                    except (TypeError, ValueError):
+                        return None
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=timezone.utc)
+                    return parsed.astimezone(timezone.utc)
+
+                target_date_value = (
+                    selected_fixture.get("date")
+                    or (reference_match.get("date") if reference_match else None)
                 )
-                min_common = max(1, int(__import__("math").ceil(len(reference_profile) * min_coverage)))
+                target_cutoff = _profile_datetime(target_date_value)
+                if target_cutoff is None:
+                    st.warning("Referans maçın geçerli tarihi bulunamadığı için kronolojik karşılaştırma yapılamıyor.")
 
-                for match in market_matches:
-                    if str(match.get("event_id", "")) == reference_fixture_id:
-                        continue
-                    # Yalnızca skoru bilinen, tamamlanmış maçları tarihsel örnek kabul et.
-                    if match.get("home_score") is None or match.get("away_score") is None:
-                        continue
-                    candidate_profile = _build_profile(match.get("markets", {}), selected_price_type)
-                    common = [
-                        key for key, ref in reference_profile.items()
-                        if key in candidate_profile
-                        and set(ref) == set(candidate_profile[key])
-                    ]
-                    if len(common) < min_common:
-                        continue
+                target_status = str(
+                    (reference_match or {}).get("status")
+                    or selected_fixture.get("status")
+                    or ""
+                ).strip().lower()
+                target_home_score = (reference_match or {}).get("home_score")
+                target_away_score = (reference_match or {}).get("away_score")
+                retrospective_mode = bool(
+                    selected_fixture.get("archive_type") == "historical"
+                    and target_status in COMPLETED_STATUSES
+                    and target_home_score is not None
+                    and target_away_score is not None
+                )
 
-                    # Eski ölçüyü karşılaştırma amacıyla koru.
-                    tv_similarities = []
-                    # V2: Jensen-Shannon benzerliği; aynı market ailesindeki
-                    # farklı çizgiler önce kendi içinde ortalanır, sonra her
-                    # market ailesi eşit ağırlık alır.
-                    family_similarities = defaultdict(list)
-                    for key in common:
-                        ref = reference_profile[key]
-                        candidate = candidate_profile[key]
-                        tv_distance = 0.5 * sum(abs(ref[o] - candidate[o]) for o in ref)
-                        tv_similarities.append(1.0 - tv_distance)
-                        family_key = (key[0], key[1])  # market + period
-                        family_similarities[family_key].append(
-                            _js_similarity(ref, candidate)
+                # Cache the expensive archive-wide comparison for this reference
+                # fixture. Streamlit reruns caused by filters reuse the computed rows.
+                reference_signature = tuple(
+                    (
+                        key,
+                        tuple(sorted((outcome, round(float(prob), 10))
+                                     for outcome, prob in probabilities.items()))
+                    )
+                    for key, probabilities in sorted(reference_profile.items())
+                )
+                comparison_cache_key = (
+                    str(selected_fixture.get("id")),
+                    str(target_date_value),
+                    str(target_home_score),
+                    str(target_away_score),
+                    retrospective_mode,
+                    reference_signature,
+                    len(market_matches),
+                )
+
+                if st.session_state.get("market_profile_comparison_cache_key") == comparison_cache_key:
+                    comparison_rows = st.session_state.get("market_profile_comparison_cache", [])
+                elif target_cutoff is not None:
+                    min_common = max(
+                        1,
+                        int(math.ceil(len(reference_profile) * MIN_COMMON_PROFILE_RATIO))
+                    )
+
+                    for match in market_matches:
+                        if str(match.get("event_id", "")) == reference_fixture_id:
+                            continue
+
+                        candidate_status = str(match.get("status") or "").strip().lower()
+                        if candidate_status not in COMPLETED_STATUSES:
+                            continue
+                        if match.get("home_score") is None or match.get("away_score") is None:
+                            continue
+
+                        candidate_date = _profile_datetime(match.get("date"))
+                        # No future leakage: only matches completed before the target kickoff.
+                        if candidate_date is None or candidate_date >= target_cutoff:
+                            continue
+
+                        candidate_profile = _build_profile(match.get("markets", {}), selected_price_type)
+                        common = [
+                            key for key, ref in reference_profile.items()
+                            if key in candidate_profile
+                            and set(ref) == set(candidate_profile[key])
+                        ]
+                        if len(common) < min_common:
+                            continue
+
+                        coverage = len(common) / len(reference_profile)
+                        if coverage < MIN_PROFILE_COVERAGE:
+                            continue
+
+                        profile_similarities = []
+                        family_similarities = defaultdict(list)
+                        tv_similarities = []
+
+                        for key in common:
+                            ref = reference_profile[key]
+                            candidate = candidate_profile[key]
+                            profile_similarities.append(_js_similarity(ref, candidate))
+                            family_key = (key[0], key[1])
+                            family_similarities[family_key].append(
+                                _js_similarity(ref, candidate)
+                            )
+                            tv_distance = 0.5 * sum(
+                                abs(ref[outcome] - candidate[outcome]) for outcome in ref
+                            )
+                            tv_similarities.append(1.0 - tv_distance)
+
+                        js_a = sum(profile_similarities) / len(profile_similarities)
+                        family_scores = [
+                            sum(values) / len(values)
+                            for values in family_similarities.values()
+                        ]
+                        js_b = sum(family_scores) / len(family_scores)
+                        js_mean = (js_a + js_b) / 2.0
+                        coverage_pct = coverage
+                        pre_match_score = 0.95 * js_mean + 0.05 * coverage_pct
+                        tv_similarity = sum(tv_similarities) / len(tv_similarities)
+
+                        score_distance = None
+                        score_similarity = None
+                        final_score = None
+                        if retrospective_mode:
+                            score_distance = (
+                                abs(float(match["home_score"]) - float(target_home_score))
+                                + abs(float(match["away_score"]) - float(target_away_score))
+                            )
+                            score_similarity = math.exp(-0.50 * score_distance)
+                            final_score = (
+                                0.775 * js_mean
+                                + 0.05 * coverage_pct
+                                + 0.175 * score_similarity
+                            )
+
+                        ht_home = match.get("half_time_home_score")
+                        ht_away = match.get("half_time_away_score")
+                        comparison_rows.append({
+                            "Tarih": match.get("date") or "—",
+                            "Lig": match.get("league") or "—",
+                            "Ev sahibi": match.get("home_team") or "—",
+                            "Deplasman": match.get("away_team") or "—",
+                            "İY Skoru": f"{ht_home}–{ht_away}" if ht_home is not None and ht_away is not None else "—",
+                            "MS Skoru": f"{match.get('home_score')}–{match.get('away_score')}",
+                            "Ortak market": len(common),
+                            "Referans market": len(reference_profile),
+                            "Market kapsamı %": coverage_pct,
+                            "Karşılaştırılan market ailesi": len(family_similarities),
+                            "JS A %": js_a,
+                            "JS B %": js_b,
+                            "Profil benzerliği %": js_mean,
+                            "Maç öncesi puan": pre_match_score,
+                            "Skor uzaklığı": score_distance,
+                            "Skor benzerliği": score_similarity,
+                            "Retrospektif puan": final_score,
+                            "TV benzerliği % (eski)": tv_similarity,
+                            "Olasılık farkı %": 1.0 - js_mean,
+                            "_event_id": str(match.get("event_id", "")),
+                            "_market_map": match.get("markets", {}),
+                        })
+
+                    if retrospective_mode:
+                        comparison_rows.sort(
+                            key=lambda row: (
+                                row["Retrospektif puan"],
+                                row["Ortak market"],
+                                row["Tarih"],
+                            ),
+                            reverse=True,
+                        )
+                    else:
+                        comparison_rows.sort(
+                            key=lambda row: (
+                                row["Maç öncesi puan"],
+                                row["Ortak market"],
+                                row["Tarih"],
+                            ),
+                            reverse=True,
                         )
 
-                    family_scores = [
-                        sum(values) / len(values)
-                        for values in family_similarities.values()
-                    ]
-                    similarity = sum(family_scores) / len(family_scores)
-                    tv_similarity = sum(tv_similarities) / len(tv_similarities)
-                    coverage = len(common) / len(reference_profile)
-                    ht_home = match.get("half_time_home_score")
-                    ht_away = match.get("half_time_away_score")
-                    comparison_rows.append({
-                        "Tarih": match.get("date") or "—",
-                        "Lig": match.get("league") or "—",
-                        "Ev sahibi": match.get("home_team") or "—",
-                        "Deplasman": match.get("away_team") or "—",
-                        "İY Skoru": f"{ht_home}–{ht_away}" if ht_home is not None and ht_away is not None else "—",
-                        "MS Skoru": f"{match.get('home_score')}–{match.get('away_score')}",
-                        "Ortak market": len(common),
-                        "Referans market": len(reference_profile),
-                        "Market kapsamı %": coverage,
-                        "Karşılaştırılan market ailesi": len(family_similarities),
-                        "Profil benzerliği %": similarity,
-                        "TV benzerliği % (eski)": tv_similarity,
-                        "Olasılık farkı %": 1.0 - similarity,
-                        "_event_id": str(match.get("event_id", "")),
-                        "_market_map": match.get("markets", {}),
-                    })
+                    st.session_state["market_profile_comparison_cache"] = comparison_rows
+                    st.session_state["market_profile_comparison_cache_key"] = comparison_cache_key
 
-                # Rank strictly by the unmodified odds-profile similarity.
-                # Historical final scores are displayed as outcomes only.
-                comparison_rows.sort(
-                    key=lambda row: row["Profil benzerliği %"],
-                    reverse=True,
-                )
                 st.caption(
                     f"Referans: {selected_fixture.get('home_team')} – {selected_fixture.get('away_team')} · "
-                    f"{len(reference_profile):,} normalize edilebilir market · "
-                    f"{len(comparison_rows):,} tamamlanmış tarihsel maç."
+                    f"{len(reference_profile):,} açılış market profili · "
+                    f"{len(comparison_rows):,} uygun tarihsel maç."
                 )
+                if retrospective_mode:
+                    st.info(
+                        "RETROSPEKTİF MOD: Referans maçın gerçekleşmiş skoru biliniyor. "
+                        "Sıralama 77,5% JS + 5% kapsam + 17,5% skor benzerliği ile yapılır. "
+                        "Bu mod yalnızca geçmiş maç analizi içindir; maç öncesi tahmin değildir."
+                    )
+                else:
+                    st.caption(
+                        "MAÇ ÖNCESİ MOD: Sıralama yalnızca açılış oranlarından hesaplanır: "
+                        "95% JS + 5% market kapsamı. Geçmiş maç skorları yalnızca sonuç/dağılım olarak gösterilir; "
+                        "sıralamaya veya puana dahil edilmez."
+                    )
                 st.caption(
-                    "Aynı market, dönem, çizgi ve sonuç seçenekleri eşleştirilir; açılış ve kapanış ayrı incelenir. "
-                    "V2 benzerliği Jensen-Shannon uzaklığından hesaplanır. Aynı market + dönem ailesindeki "
-                    "çizgiler önce ortalanır; market aileleri eşit ağırlık alır. Eski Total Variation "
-                    "benzerliği de karşılaştırma için gösterilir. Sıralama yalnızca V2 oran benzerliğine "
-                    "göredir; geçmiş maçların skorları sıralamayı etkilemez. Bu puan tahmin olasılığı değildir."
+                    "JS, profil bazında ortalama benzerlik (A) ile market + periyot ailesi dengeli "
+                    "benzerliğin (B) ortalamasıdır. Yalnızca aynı market, periyot, çizgi, push ve eksiksiz "
+                    "sonuç kümesi karşılaştırılır. En az 50% ortak profil ve en az 75% hedef kapsamı gerekir. "
+                    "Yalnızca hedef maçtan önceki tamamlanmış maçlar değerlendirilir. Bu puanlar tahmin olasılığı değildir."
                 )
 
                 filter_a, filter_b, filter_c = st.columns(3)
@@ -1065,8 +1180,13 @@ with st.container(border=True):
                         )
                     ]
                     st.caption(
-                        f"En yakın {len(nearest_rows)} tarihsel maçın skor dağılımı. "
-                        "Bu tablo sıralamayı değiştirmez ve gelecek maç için tahmin olasılığı değildir."
+                        f"İlk {len(nearest_rows)} sıralanmış tarihsel maçın gerçekleşmiş skor dağılımı. "
+                        + (
+                            "Retrospektif modda skor benzerliği sıralama formülünün bir parçasıdır; "
+                            "bu sonuç gelecek maç tahmini değildir."
+                            if retrospective_mode else
+                            "Maç öncesi modda skorlar sıralamayı etkilemez; bu dağılım tahmin olasılığı değildir."
+                        )
                     )
                     st.dataframe(
                         __import__("pandas").DataFrame(score_rows).style.format(
@@ -1103,7 +1223,12 @@ with st.container(border=True):
                         "Referans market": row["Referans market"],
                         "Market kapsamı %": row["Market kapsamı %"],
                         "Market ailesi": row["Karşılaştırılan market ailesi"],
-                        "Profil benzerliği % (V2)": row["Profil benzerliği %"],
+                        "JS A %": row["JS A %"],
+                        "JS B %": row["JS B %"],
+                        "Profil benzerliği %": row["Profil benzerliği %"],
+                        "Maç öncesi puan": row["Maç öncesi puan"],
+                        "Skor uzaklığı": row["Skor uzaklığı"],
+                        "Retrospektif puan": row["Retrospektif puan"],
                         "TV benzerliği % (eski)": row["TV benzerliği % (eski)"],
                         "Olasılık farkı %": row["Olasılık farkı %"],
                     }
@@ -1115,7 +1240,11 @@ with st.container(border=True):
                     st.dataframe(
                         frame.style.format({
                             "Market kapsamı %": "{:.1%}",
-                            "Profil benzerliği % (V2)": "{:.1%}",
+                            "JS A %": "{:.1%}",
+                            "JS B %": "{:.1%}",
+                            "Profil benzerliği %": "{:.1%}",
+                            "Maç öncesi puan": "{:.1%}",
+                            "Retrospektif puan": "{:.1%}",
                             "TV benzerliği % (eski)": "{:.1%}",
                             "Olasılık farkı %": "{:.1%}",
                         }),
