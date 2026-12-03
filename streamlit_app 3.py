@@ -289,7 +289,7 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.02189  # 2.189% two-sided relative odds tolerance; used for score weights, not ranking
+PREDICTION_TOLERANCE = 0.0615  # 6.150% two-sided relative odds tolerance; used for score weights, not ranking
 PREDICTION_ANALOG_COUNT = 10  # Number of formula-ranked historical analogs screened by the 5% odds tolerance
 PREDICTION_TOLERANCE_MIN_MATCH_RATIO = 0.0  # Show the selected historical score regardless of tolerance-hit ratio
 PREDICTION_MIN_COVERAGE = 0.0  # coverage is diagnostic only; at least one shared selection is required
