@@ -871,32 +871,37 @@ def rank_historical_market_matches(
     current_markets: dict[str, dict],
     exclude_event_id: int | str | None = None,
 ) -> tuple[list[dict], dict]:
-    """Rank historical matches by mean per-selection price similarity.
+    """Rank archived matches by 5% odds-tolerance hits, then legacy similarity.
 
-    A missing historical selection scores zero. For a matched selection,
-    similarity is 1 - relative price difference, using the larger price as
-    denominator. The final percentage is averaged over every selection in
-    the selected fixture, so missing markets reduce the score.
+    A selection is within tolerance when abs(historical_price / reference_price - 1)
+    is at most 5%. The existing similarity and coverage diagnostics are retained;
+    they break ties only after the tolerance-hit count.
     """
     history, stats = historical_market_index()
     if not current_markets:
         return [], stats
     ranked = []
     total = len(current_markets)
+    tolerance = 0.05
     for item in history:
         if exclude_event_id is not None and str(item.get("event_id")) == str(exclude_event_id):
             continue
         old = item["markets"]
         scores = []
         matched = 0
+        within_tolerance = 0
         for identity, current in current_markets.items():
             previous = old.get(identity)
             if previous is None:
                 scores.append(0.0)
                 continue
             matched += 1
-            denominator = max(current["price"], previous["price"])
-            score = 1.0 - abs(current["price"] - previous["price"]) / denominator
+            reference_price = current["price"]
+            historical_price = previous["price"]
+            if reference_price > 0 and abs(historical_price / reference_price - 1.0) <= tolerance:
+                within_tolerance += 1
+            denominator = max(reference_price, historical_price)
+            score = 1.0 - abs(reference_price - historical_price) / denominator
             scores.append(max(0.0, score) * 100.0)
         similarity = sum(scores) / total if total else 0.0
         if matched:
@@ -906,8 +911,18 @@ def rank_historical_market_matches(
                 "matched_selections": matched,
                 "total_selections": total,
                 "coverage_pct": round(matched / total * 100.0, 2),
+                "within_tolerance_selections": within_tolerance,
+                "tolerance_match_pct": round(within_tolerance / matched * 100.0, 2),
             })
-    ranked.sort(key=lambda x: (x["similarity_pct"], x["matched_selections"], str(x.get("date") or "")), reverse=True)
+    ranked.sort(
+        key=lambda x: (
+            x["within_tolerance_selections"],
+            x["similarity_pct"],
+            x["matched_selections"],
+            str(x.get("date") or ""),
+        ),
+        reverse=True,
+    )
     return ranked, stats
 
 
