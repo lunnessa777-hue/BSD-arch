@@ -768,6 +768,8 @@ if "historical_results" in st.session_state:
             for rank, item in enumerate(filtered_matches, start=1):
                 table_rows.append({
                     "Sıra": rank,
+                    "5% tolerans içindeki seçim": f"{item.get('within_tolerance_selections', 0)}/{item['matched_selections']}",
+                    "5% eşleşme": f"{item.get('tolerance_match_pct', 0.0):.1f}%",
                     "Benzerlik": f"{item['similarity_pct']:.1f}%",
                     "Eşleşen seçim": f"{item['matched_selections']}/{item['total_selections']}",
                     "Pazar kapsamı": f"{item['coverage_pct']:.1f}%",
@@ -800,7 +802,8 @@ if "historical_results" in st.session_state:
             f"Arşiv taraması: {stats.get('events_seen', 0):,} maç · "
             f"İndekse alınan: {stats.get('indexed', 0):,} maç · "
             f"Toplam açılış pazar seçimi: {stats.get('market_selections', 0):,}. "
-            "Benzerlik; eşleşen seçimlerin oran farkı ve bulunmayan pazarların sıfır katkısı üzerinden hesaplanır."
+            "Sıralama önce %5 tolerans içindeki eşleşen seçim sayısına, eşitlikte mevcut benzerlik puanına göre yapılır. "
+            "Benzerlik puanı ve pazar kapsamı ayrıca gösterilmeye devam eder."
         )
 
 
