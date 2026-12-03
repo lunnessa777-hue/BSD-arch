@@ -1164,8 +1164,8 @@ with st.container(border=True):
         "Yalnızca açılış oranları kullanılır; aynı market, periyot, çizgi, push ve eksiksiz sonuç kümesine sahip profiller karşılaştırılır."
     )
     st.markdown(
-        "**JS A – Profil Bazlı Benzerlik:** Her ortak market profilinin Jensen–Shannon benzerliği hesaplanır ve profiller eşit ağırlıkla ortalanır.  \\n"
-        "**JS B – Market Ailesi Dengeli Benzerlik:** Önce aynı market + periyot ailesindeki profiller ortalanır, ardından aileler eşit ağırlıkla ortalanır.  \\n"
+        "**JS A – Profil Bazlı Benzerlik:** Her ortak market profilinin Jensen–Shannon benzerliği hesaplanır ve profiller eşit ağırlıkla ortalanır.  \n"
+        "**JS B – Market Ailesi Dengeli Benzerlik:** Önce aynı market + periyot ailesindeki profiller ortalanır, ardından aileler eşit ağırlıkla ortalanır.  \n"
         "**Profil Benzerliği:** JS A ve JS B değerlerinin aritmetik ortalamasıdır."
     )
     st.caption(
