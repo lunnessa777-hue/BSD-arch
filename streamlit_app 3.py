@@ -1239,6 +1239,65 @@ with st.container(border=True):
         )
 
         if filtered_comparison_rows:
+            st.markdown("##### Analiz yöntemini seç")
+            analysis_options = {
+                "JS A · Profil bazlı": "JS A %",
+                "JS B · Market ailesi dengeli": "JS B %",
+                "JS ortalaması · A + B": "Profil benzerliği %",
+                "Maç öncesi formül": "Maç öncesi puan",
+            }
+            if retrospective_mode:
+                analysis_options["Retrospektif formül"] = "Retrospektif puan"
+
+            default_analysis = (
+                "Retrospektif formül" if retrospective_mode else "Maç öncesi formül"
+            )
+            selected_analysis = st.selectbox(
+                "Sıralama ve skor dağılımı hangi yönteme göre hesaplansın?",
+                list(analysis_options),
+                index=list(analysis_options).index(default_analysis),
+                key="market_profile_analysis_method_v1",
+            )
+            selected_sort_column = analysis_options[selected_analysis]
+            ranked_filtered_rows = sorted(
+                filtered_comparison_rows,
+                key=lambda row: (
+                    row.get(selected_sort_column)
+                    if row.get(selected_sort_column) is not None else -1.0,
+                    row["Ortak market"],
+                    row["Tarih"],
+                ),
+                reverse=True,
+            )
+
+            st.markdown("##### Seçilen yöntemin formülü ve referans maç sonucu")
+            if selected_fixture.get("archive_type") == "historical":
+                target_score_text = (
+                    f"{target_home_score}–{target_away_score}"
+                    if target_home_score is not None and target_away_score is not None
+                    else "Arşivde skor yok"
+                )
+                st.metric("Referans maçın gerçekleşen skoru", target_score_text)
+            if selected_analysis == "JS A · Profil bazlı":
+                st.write("**Sıralama:** JS A = ortak profillerin Jensen–Shannon benzerliklerinin aritmetik ortalaması.")
+                st.caption("JS A tek başına sıralama ölçütüdür; market kapsamı ayrıca raporlanır.")
+            elif selected_analysis == "JS B · Market ailesi dengeli":
+                st.write("**Sıralama:** JS B = önce her market + periyot ailesinin ortalaması, ardından aile ortalamalarının eşit ağırlıklı ortalaması.")
+                st.caption("JS B tek başına sıralama ölçütüdür; market kapsamı ayrıca raporlanır.")
+            elif selected_analysis == "JS ortalaması · A + B":
+                st.latex(r"JS = \frac{JS_A + JS_B}{2}")
+                st.caption("Sıralama JS A ve JS B'nin aritmetik ortalamasına göre yapılır.")
+            elif selected_analysis == "Maç öncesi formül":
+                st.latex(r"PreMatch = 0.95 \times JS + 0.05 \times Coverage")
+                st.caption("Yalnızca açılış oranları kullanılır. Gerçekleşen skor sıralamaya dahil edilmez.")
+            else:
+                st.latex(r"Retrospektif = 0.775 \times JS + 0.05 \times Coverage + 0.175 \times ScoreSimilarity")
+                st.latex(r"ScoreSimilarity = e^{-0.50d}, \quad d = |H_a-H_t| + |A_a-A_t|")
+                st.caption("Bu formül yalnızca tamamlanmış referans maçlarda kullanılabilir; gerçekleşen skor benzerliğini sıralamaya katar ve gelecek maç tahmini değildir.")
+
+            st.caption(
+                f"Seçili yöntem: {selected_analysis}. Sıralama, skor dağılımı ve aşağıdaki tablo bu yönteme göre yenilendi."
+            )
             st.markdown("##### En yakın geçmiş maçların skor dağılımı")
             score_sample_size = st.selectbox(
                 "Skor dağılımı için en yakın maç sayısı",
@@ -1246,7 +1305,7 @@ with st.container(border=True):
                 index=1,
                 key="market_profile_score_sample_size_v2",
             )
-            nearest_rows = filtered_comparison_rows[:score_sample_size]
+            nearest_rows = ranked_filtered_rows[:score_sample_size]
             score_counts = defaultdict(int)
             for item in nearest_rows:
                 score_counts[item["MS Skoru"]] += 1
@@ -1277,9 +1336,10 @@ with st.container(border=True):
             )
 
             js_display_rows = []
-            for rank, row in enumerate(filtered_comparison_rows[:500], start=1):
+            for rank, row in enumerate(ranked_filtered_rows[:500], start=1):
                 js_display_rows.append({
                     "Sıra": rank,
+                    "Seçilen sıralama puanı %": row[selected_sort_column],
                     "Tarih": row["Tarih"],
                     "Lig": row["Lig"],
                     "Ev sahibi": row["Ev sahibi"],
@@ -1305,6 +1365,7 @@ with st.container(border=True):
                     "JS B %": "{:.1%}",
                     "Profil benzerliği %": "{:.1%}",
                     "Maç öncesi puan": "{:.1%}",
+                    "Seçilen sıralama puanı %": "{:.1%}",
                     "Skor benzerliği": "{:.1%}",
                     "Retrospektif puan": "{:.1%}",
                 }, na_rep="—"),
@@ -1313,8 +1374,8 @@ with st.container(border=True):
                 height=560,
             )
             st.caption(
-                f"{len(comparison_rows):,} uygun tarihsel maç hesaplandı; tabloda filtreye uyan ilk "
-                f"{min(len(filtered_comparison_rows), 500):,} maç gösteriliyor. Puanlar tahmin olasılığı değildir."
+                f"{len(comparison_rows):,} uygun tarihsel maç hesaplandı; tabloda seçilen yönteme göre sıralanmış "
+                f"ilk {min(len(ranked_filtered_rows), 500):,} maç gösteriliyor. Puanlar tahmin olasılığı değildir."
             )
         else:
             st.info("Seçilen filtrelerle karşılaştırılabilir tarihsel maç bulunamadı.")
