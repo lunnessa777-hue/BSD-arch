@@ -871,11 +871,11 @@ def rank_historical_market_matches(
     current_markets: dict[str, dict],
     exclude_event_id: int | str | None = None,
 ) -> tuple[list[dict], dict]:
-    """Rank archived matches by 5% odds-tolerance hits, then legacy similarity.
+    """Rank archived matches by the original per-selection similarity score.
 
-    A selection is within tolerance when abs(historical_price / reference_price - 1)
-    is at most 5%. The existing similarity and coverage diagnostics are retained;
-    they break ties only after the tolerance-hit count.
+    The 5% tolerance count is retained as a diagnostic only and does not affect
+    ranking. Missing historical selections continue to contribute zero to the
+    per-fixture similarity score.
     """
     history, stats = historical_market_index()
     if not current_markets:
@@ -916,7 +916,6 @@ def rank_historical_market_matches(
             })
     ranked.sort(
         key=lambda x: (
-            x["within_tolerance_selections"],
             x["similarity_pct"],
             x["matched_selections"],
             str(x.get("date") or ""),

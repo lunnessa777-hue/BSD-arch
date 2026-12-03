@@ -802,8 +802,8 @@ if "historical_results" in st.session_state:
             f"Arşiv taraması: {stats.get('events_seen', 0):,} maç · "
             f"İndekse alınan: {stats.get('indexed', 0):,} maç · "
             f"Toplam açılış pazar seçimi: {stats.get('market_selections', 0):,}. "
-            "Sıralama önce %5 tolerans içindeki eşleşen seçim sayısına, eşitlikte mevcut benzerlik puanına göre yapılır. "
-            "Benzerlik puanı ve pazar kapsamı ayrıca gösterilmeye devam eder."
+            "Sıralama eski sistemdeki benzerlik puanına ve eşleşen seçim sayısına göre yapılır. "
+            "%5 tolerans sütunları yalnızca bilgi amaçlıdır; sıralamayı etkilemez."
         )
 
 
