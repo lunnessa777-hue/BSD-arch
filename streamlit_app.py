@@ -447,7 +447,7 @@ if current_markets is not None and selected_fixture:
                             "Sıra": _idx,
                             "Tahmin skor": f"{_goal_text(_c['entry'].get('home_score'))}–{_goal_text(_c['entry'].get('away_score'))}",
                             "Eşleşme %": f"{_c['pct']:.1f}%",
-                            Tam oran": _c["exact"] if _c["exact"] else "",
+                            "Tam oran": _c["exact"] if _c["exact"] else "",
                             f"±{PREDICTION_TOLERANCE:.2f} içinde": _c["within"],
                             "Ortak pazar": _c["common"],
                             "Kapsam": f"{_c['coverage'] * 100:.0f}%",
