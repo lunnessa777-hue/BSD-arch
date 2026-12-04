@@ -289,9 +289,9 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.01050      # ±0.015 mutlak oran farkı (tam oranlar da dahil)
+PREDICTION_TOLERANCE = 0.01000      # ±0.015 mutlak oran farkı (tam oranlar da dahil)
 PREDICTION_MIN_COVERAGE = 0.2       # aday maç, referans pazarların en az %30'unu paylaşmalı
-PREDICTION_EXACT_DECIMALS = 2       # "tam oran" = iki ondalığa yuvarlanınca birebir aynı oran
+PREDICTION_EXACT_DECIMALS = 3       # "tam oran" = iki ondalığa yuvarlanınca birebir aynı oran
 PREDICTION_MIN_EXACT = 2            # her tahmin için hedeflenen en az tam oran sayısı
 PREDICTION_COVERAGE_FALLBACKS = (0.3, 0.2, 0.1)  # tam oran yetmezse ortak pazar şartı kademeli gevşetilir
 
@@ -447,7 +447,7 @@ if current_markets is not None and selected_fixture:
                             "Sıra": _idx,
                             "Tahmin skor": f"{_goal_text(_c['entry'].get('home_score'))}–{_goal_text(_c['entry'].get('away_score'))}",
                             "Eşleşme %": f"{_c['pct']:.1f}%",
-                            "Tam oran": _c["exact"],
+                            Tam oran": _c["exact"] if _c["exact"] else "",
                             f"±{PREDICTION_TOLERANCE:.2f} içinde": _c["within"],
                             "Ortak pazar": _c["common"],
                             "Kapsam": f"{_c['coverage'] * 100:.0f}%",
