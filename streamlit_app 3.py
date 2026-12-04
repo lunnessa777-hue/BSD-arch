@@ -530,11 +530,11 @@ if current_markets is not None and selected_fixture:
             else:
                 st.dataframe(_comparison_rows, use_container_width=True, hide_index=True)
 
-                st.markdown("##### İlk 20 analog içinde tolerans eşleşme oranı en yüksek ilk 2 maç")
+                st.markdown(f"##### İlk {PREDICTION_ANALOG_COUNT} analog içinde tolerans eşleşme oranı en yüksek ilk 2 maç")
                 st.caption(
                     f"Her formülün kendi benzerlik sıralamasındaki ilk {PREDICTION_ANALOG_COUNT} geçmiş maç değerlendirilir. "
                     "Bu adaylar, ortak seçimler içindeki tolerans eşleşme oranına ve ardından eşleşme sayısına göre yeniden sıralanır. "
-                    "En yüksek sayıya sahip ilk 2 maç listelenir; eşitlikte ilk benzerlik sırası korunur. "
+                    "En yüksek eşleşme oranına sahip ilk 2 maç listelenir; eşitlikte ilk benzerlik sırası korunur. "
                     "Skor ortalaması veya ağırlıklı skor tahmini hesaplanmaz."
                 )
                 _tolerance_rows = []
@@ -549,8 +549,9 @@ if current_markets is not None and selected_fixture:
                         _tolerance_rows.append({
                             "Formül": _label,
                             "Tolerans sırası": _position,
-                            "İlk 10 içindeki benzerlik sırası": _similarity_rank,
-                            "%5 tolerans içindeki seçim": f"{_analog['within']}/{_analog['common']}",
+                            "İlk 20 içindeki benzerlik sırası": _similarity_rank,
+                            "%5 tolerans eşleşme oranı": f"{(_analog['within'] / max(1, _analog['common'])) * 100:.1f}%",
+                            "Tolerans içindeki seçim": f"{_analog['within']}/{_analog['common']}",
                             "Geçmiş karşılaşma": f"{_entry.get('home_team') or '—'} – {_entry.get('away_team') or '—'}",
                             "Tarih": _entry.get("date") or "—",
                             "Lig": _league_label(_entry) or "—",
@@ -559,11 +560,10 @@ if current_markets is not None and selected_fixture:
                 if _tolerance_rows:
                     st.dataframe(_tolerance_rows, use_container_width=True, hide_index=True)
                 else:
-                    st.info("İlk 10 analog içinde %5 toleransa uyan geçmiş maç bulunamadı.")
+                    st.info(f"İlk {PREDICTION_ANALOG_COUNT} analog içinde %5 toleransa uyan geçmiş maç bulunamadı.")
                 st.caption(
                     "Tolerans karşılaştırması iki yönlü relatif oran farkıdır: |geçmiş oran / referans oran − 1| ≤ 0.05. "
-                    "Bu tablo yalnızca ilk 10 benzer adayı kendi içinde tolerans eşleşme sayısına göre sıralar; "
-                    "benzerlik formüllerinin asıl sıralamasını değiştirmez."
+                    f"İlk {PREDICTION_ANALOG_COUNT} benzer aday, ortak seçimler içindeki tolerans eşleşme oranına göre sıralanır."
                 )
                 st.markdown("##### Maçtan önceki günlerdeki benzer maçların skor dağılımı")
                 from datetime import date as _date_type, datetime as _datetime_type, timedelta as _timedelta
