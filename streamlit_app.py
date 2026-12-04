@@ -289,11 +289,6 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.01750     # 0.020% relative odds difference (two-sided; exact odds included)
-PREDICTION_TOLERANCE_MIN_MATCH_RATIO = 0.50  # At least half of shared selections must pass tolerance
-PREDICTION_MIN_COVERAGE = 0.3    # a candidate must share at least half of the reference markets
-PREDICTION_TOLERANCE_MIN_ODDS = 1.10
-
 def _odds_decimal(price):
     """Parse decimal odds consistently at the archive's 3-decimal precision."""
     from decimal import Decimal, InvalidOperation
@@ -344,185 +339,320 @@ def _prediction_js_distance(p, q):
     return sqrt(max(0.0, divergence))
 
 
-def _predict_scores(current_markets, exclude_event_id=None, target_date=None, method="raw_relative"):
-    """Rank archived analogues with a selectable odds-only formula.
+from functools import lru_cache as _lru_cache  # noqa: E402
 
-    Historical scores are never used in ranking. Candidate kickoff must be
-    strictly earlier than the selected fixture. Formula definitions mirror
-    scripts/backtest_prediction_score_families.py; symmetric_log is excluded.
-    """
-    from math import ceil
+_prediction_market_family = _lru_cache(maxsize=None)(_prediction_market_family)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# BCSS · BSD Composite Similarity Score  (4 eski formülün yerine tek model)
+#
+#   BCSS = S_js × C_eff × Q_tol × lig_bonusu
+#     S_js  : aile-ağırlıklı Jensen-Shannon uzaklığından türeyen benzerlik  (1 = aynı oran profili)
+#     C_eff : etkin kapsama = (ağırlıklı aile kapsaması)^0.7 × (seçim kapsaması)^0.3
+#     Q_tol : tolerans kalitesi = (1 − medyan göreli fark)^1.5 × (0.5 + 0.5 × dinamik tolerans içi oranı)
+#
+#   Skor olasılığı (katman 2, BCSS sıralı komşulardan):
+#     ağırlık w = BCSS^γ × zaman çürümesi   (geçmiş skorlar sıralamaya KATILMAZ, sadece sonuç olarak okunur)
+#     λ_ev, λ_dep = en yakın ~200 maçın ağırlıklı gol ortalaması
+#     P(s) = %20 × (ilk K maçta ağırlıklı skor frekansı) + %80 × Poisson(λ_ev) · Poisson(λ_dep)
+#   Neden Poisson yumuşatma? 20-50 komşunun ham skor frekansı çok gürültülüdür; sahte-arşiv testinde
+#   genel skor dağılımından bile kötü çıktı. Yumuşatılmış model teorik tavana yaklaştı.
+# ─────────────────────────────────────────────────────────────────────────────
+PREDICTION_TOLERANCE_LOW = 0.012           # düşük oranlarda (≤ 1.50) göreli tolerans: %1.2
+PREDICTION_TOLERANCE_HIGH = 0.035          # yüksek oranlarda (≥ 4.00) göreli tolerans: %3.5
+PREDICTION_TOLERANCE_ODDS_LOW = 1.50
+PREDICTION_TOLERANCE_ODDS_HIGH = 4.00
+PREDICTION_MIN_COMMON = 5                  # aday en az 5 ortak pazar seçimi paylaşmalı
+PREDICTION_MIN_SHARED_FAMILIES = 3         # ve en az 3 ortak pazar ailesi
+PREDICTION_MIN_SAMPLE = 12                 # skor güveni için asgari örneklem (altı uyarılır)
+PREDICTION_TIME_HALF_LIFE_DAYS = 45.0      # zaman çürümesi yarı ömrü (0 = kapalı)
+PREDICTION_LEAGUE_BONUS = 0.05             # aynı lig için BCSS çarpanı (+%5)
+PREDICTION_SHARPNESS = 2.0                 # skor ağırlığı = BCSS ** γ
+PREDICTION_LAMBDA_NEIGHBORS = 200          # gol beklentisi (λ) en yakın ~200 maçtan kestirilir
+PREDICTION_EMPIRICAL_BLEND = 0.2           # skor olasılığı = %20 komşu frekansı + %80 Poisson(λ)
+PREDICTION_MAX_GOALS = 10                  # skor tablosu 0..10 gol
+PREDICTION_WEIGHT_PROFILES = {
+    "standard": {"1x2": 1.00, "handicap": 0.90, "ou": 0.85, "btts": 0.75, "other": 0.40},
+    "1x2":      {"1x2": 1.00, "handicap": 0.70, "ou": 0.55, "btts": 0.45, "other": 0.25},
+    "goals":    {"1x2": 0.80, "handicap": 0.70, "ou": 1.00, "btts": 0.95, "other": 0.40},
+}
+PREDICTION_PROFILE_LABELS = {
+    "standard": "Standart",
+    "1x2": "1X2 ağırlıklı",
+    "goals": "Gol ağırlıklı",
+}
+PREDICTION_CLASS_LABELS = {
+    "1x2": "1X2", "handicap": "Handikap", "ou": "Alt/Üst", "btts": "KG Var/Yok", "other": "Diğer",
+}
+
+
+def _prediction_parse_dt(value):
     from datetime import datetime, timezone
-    from decimal import Decimal
 
-    allowed_methods = {"raw_relative", "family_relative", "family_js", "family_js_penalty"}
-    if method not in allowed_methods:
-        method = "raw_relative"
+    if value in (None, ""):
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
-    def _parse_dt(value):
-        if value in (None, ""):
-            return None
-        try:
-            parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
-        except (TypeError, ValueError):
-            return None
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
 
-    cutoff = _parse_dt(target_date)
-    # Fail closed: without a valid kickoff, historical ordering cannot be guaranteed.
-    if cutoff is None:
+def _prediction_price(value):
+    """Ondalık oranı float'a çevirir; geçersiz ya da <= 1 ise None."""
+    try:
+        number = float(str(value).strip().replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+    return number if number == number and number > 1.0 else None
+
+
+def _prediction_family_class(family):
+    """Pazar ailesini önem sınıfına ayırır (1X2 / Handikap / Alt-Üst / KG / Diğer)."""
+    market = str(family[0]).lower()
+    if "handicap" in market or "asian" in market:
+        return "handicap"
+    if "btts" in market or "both teams" in market or "goal line" in market or "goalline" in market:
+        return "btts"
+    if "over" in market or "under" in market or "total" in market or "o/u" in market:
+        return "ou"
+    if market in ("1x2", "match result", "full time result", "fulltime result", "match winner", "moneyline", "winner") \
+            or market.startswith(("1x2", "match result", "full time result", "fulltime result", "match winner")):
+        return "1x2"
+    return "other"
+
+
+def _prediction_is_half_period(period):
+    period = str(period).lower()
+    return any(token in period for token in ("half", "1h", "2h", "ht", "1st", "2nd", "first", "second"))
+
+
+def _prediction_dynamic_tolerance(price):
+    """Düşük oranda sıkı (%1.2), yüksek oranda gevşek (%3.5) göreli tolerans."""
+    span = PREDICTION_TOLERANCE_ODDS_HIGH - PREDICTION_TOLERANCE_ODDS_LOW
+    t = max(0.0, min(1.0, (price - PREDICTION_TOLERANCE_ODDS_LOW) / span))
+    return PREDICTION_TOLERANCE_LOW + (PREDICTION_TOLERANCE_HIGH - PREDICTION_TOLERANCE_LOW) * t
+
+
+def bcss_rank(
+    current_markets, exclude_event_id=None, target_date=None, target_league="",
+    profile="standard", min_eff_coverage=0.5, half_life_days=None, diagnostics=None,
+):
+    """Arşivdeki geçmiş maçları BCSS'ye göre (yüksekten düşüğe) sıralar.
+
+    Sadece hedef maçın başlama saatinden ÖNCE oynanmış ve skoru bilinen maçlar aday olur.
+    Geçmiş skorlar sıralamada kullanılmaz.
+    """
+    from math import exp
+
+    weights_by_class = PREDICTION_WEIGHT_PROFILES.get(profile) or PREDICTION_WEIGHT_PROFILES["standard"]
+    if half_life_days is None:
+        half_life_days = PREDICTION_TIME_HALF_LIFE_DAYS
+    cutoff = _prediction_parse_dt(target_date)
+    if cutoff is None:  # güvenli taraf: tarih yoksa geçmiş/gelecek ayrımı yapılamaz
         return []
     history, _stats = backend.historical_market_index()
 
-    reference = {}
+    ref_items, ref_families = [], {}
     for identity, item in (current_markets or {}).items():
-        price = _odds_decimal(item.get("price"))
-        if price is not None:
-            reference[identity] = price
-    total = len(reference)
+        price = _prediction_price(item.get("price"))
+        if price is None:
+            continue
+        family, outcome = _prediction_market_family(identity)
+        ref_items.append((identity, family, outcome, price, round(price, 3)))
+        ref_families.setdefault(family, {})[outcome] = price
+    total = len(ref_items)
     if not total:
         return []
-    min_common = max(1, ceil(total * PREDICTION_MIN_COVERAGE))
 
-    reference_families = {}
-    for identity, price in reference.items():
-        family, outcome = _prediction_market_family(identity)
-        reference_families.setdefault(family, {})[outcome] = price
+    family_weight = {}
+    class_counts = {key: 0 for key in PREDICTION_CLASS_LABELS}
+    for family in ref_families:
+        klass = _prediction_family_class(family)
+        class_counts[klass] += 1
+        weight = weights_by_class[klass]
+        if _prediction_is_half_period(family[1]):
+            weight *= 0.6
+        family_weight[family] = weight
+    total_weight = sum(family_weight.values()) or 1.0
+    target_league = str(target_league or "").strip().lower()
+    min_families = min(PREDICTION_MIN_SHARED_FAMILIES, len(ref_families))
 
-    candidates = []
+    pool, scanned = [], 0
     for entry in history:
         if exclude_event_id is not None and str(entry.get("event_id")) == str(exclude_event_id):
             continue
-        candidate_date = _parse_dt(entry.get("date"))
-        # Only matches completed strictly before the target kickoff are eligible.
+        candidate_date = _prediction_parse_dt(entry.get("date"))
         if candidate_date is None or candidate_date >= cutoff:
             continue
         if entry.get("home_score") is None or entry.get("away_score") is None:
             continue
-
+        scanned += 1
         old = entry["markets"]
-        common = exact = within = matched = 0
-        relative_differences = []
-        absolute_differences = []
-        old_families = {}
-        for identity, item in old.items():
-            price = _odds_decimal(item.get("price"))
-            if price is None:
-                continue
-            family, outcome = _prediction_market_family(identity)
-            old_families.setdefault(family, {})[outcome] = price
-
-        for identity, ref_price in reference.items():
+        per_family = {}
+        common = exact = within = 0
+        relative = []
+        for identity, family, _outcome, ref_price, ref_round in ref_items:
             previous = old.get(identity)
             if previous is None:
                 continue
-            price = _odds_decimal(previous.get("price"))
+            price = _prediction_price(previous.get("price"))
             if price is None:
                 continue
             common += 1
-            difference = abs(ref_price - price)
-            is_exact = difference == Decimal("0.000")
-            relative_difference = difference / ref_price
-            relative_differences.append(float(relative_difference))
-            absolute_differences.append(float(difference))
-            is_within = relative_difference <= Decimal(str(PREDICTION_TOLERANCE))
-            if is_exact:
+            rel = abs(price - ref_price) / ref_price
+            relative.append(rel)
+            if round(price, 3) == ref_round:
                 exact += 1
-            if is_within:
+            if rel <= _prediction_dynamic_tolerance(ref_price):
                 within += 1
-                matched += 1
-        if common < min_common:
+            bucket = per_family.setdefault(family, ([], []))
+            bucket[0].append(ref_price)
+            bucket[1].append(price)
+        if common < PREDICTION_MIN_COMMON or len(per_family) < min_families:
             continue
 
-        family_relative_scores = []
-        family_js_scores = []
-        family_hits = 0
-        for family, ref_outcomes in reference_families.items():
-            old_outcomes = old_families.get(family, {})
-            shared = sorted(set(ref_outcomes) & set(old_outcomes))
-            if not shared:
-                continue
-            family_hits += 1
-            rels = [
-                abs(float(old_outcomes[outcome] / ref_outcomes[outcome]) - 1.0)
-                for outcome in shared
-            ]
-            family_relative_scores.append(sum(rels) / len(rels))
-            # JS compares normalized inverse-odds vectors only when at least
-            # two outcomes are shared within the same market family.
-            if len(shared) >= 2:
-                p = [1.0 / float(ref_outcomes[outcome]) for outcome in shared]
-                q = [1.0 / float(old_outcomes[outcome]) for outcome in shared]
-                distance = _prediction_js_distance(p, q)
-                if distance is not None:
-                    family_js_scores.append(distance)
-
-        family_count = len(reference_families)
-        family_coverage = family_hits / family_count if family_count else 0.0
-        js_family_coverage = len(family_js_scores) / family_count if family_count else 0.0
-        coverage = common / total * 100.0
-        raw_pct = matched / common * 100.0
-        adjusted_pct = matched / total * 100.0
-        sorted_relative = sorted(relative_differences)
-        median_relative = (
-            sorted_relative[common // 2] if common % 2
-            else (sorted_relative[common // 2 - 1] + sorted_relative[common // 2]) / 2
+        shared_weight = distance_sum = 0.0
+        for family, (ref_prices, old_prices) in per_family.items():
+            if len(ref_prices) >= 2:
+                distance = _prediction_js_distance([1.0 / x for x in ref_prices], [1.0 / x for x in old_prices])
+                if distance is None:
+                    continue
+            else:  # tek ortak seçim: JS tanımsız, göreli farkı kullan
+                distance = min(1.0, abs(old_prices[0] / ref_prices[0] - 1.0))
+            shared_weight += family_weight[family]
+            distance_sum += family_weight[family] * distance
+        if shared_weight <= 0:
+            continue
+        d_js = distance_sum / shared_weight
+        family_coverage = shared_weight / total_weight
+        selection_coverage = common / total
+        c_eff = (family_coverage ** 0.7) * (selection_coverage ** 0.3)
+        if c_eff < min_eff_coverage:
+            continue
+        relative.sort()
+        median_rel = (
+            relative[common // 2] if common % 2
+            else (relative[common // 2 - 1] + relative[common // 2]) / 2
         )
-        mean_family_relative = (
-            sum(family_relative_scores) / len(family_relative_scores)
-            if family_relative_scores else float("inf")
-        )
-        mean_family_js = (
-            sum(family_js_scores) / len(family_js_scores)
-            if family_js_scores else float("inf")
-        )
-        candidates.append({
-            "pct": raw_pct,
-            "coverage": coverage,
-            "adjusted_pct": adjusted_pct,
-            "matched": matched,
-            "exact": exact,
-            "within": within,
-            "common": common,
-            "mean_relative_difference": sum(relative_differences) / common,
-            "median_relative_difference": median_relative,
-            "mean_absolute_odds_difference": sum(absolute_differences) / common,
+        within_ratio = within / common
+        q_tol = ((1.0 - min(median_rel, 0.99)) ** 1.5) * (0.5 + 0.5 * within_ratio)
+        days_ago = max(0.0, (cutoff - candidate_date).total_seconds() / 86400.0)
+        time_weight = 0.5 ** (days_ago / half_life_days) if half_life_days and half_life_days > 0 else 1.0
+        same_league = bool(target_league) and _league_label(entry).strip().lower() == target_league
+        pool.append({
+            "d_js": d_js, "c_eff": c_eff, "q_tol": q_tol,
             "family_coverage": family_coverage * 100.0,
-            "js_family_coverage": js_family_coverage * 100.0,
-            "family_mean_relative_difference": mean_family_relative,
-            "family_js_distance": mean_family_js,
-            "family_js_penalty_score": (
-                mean_family_js
-                + 0.10 * (1.0 - js_family_coverage)
-                + 0.05 * (1.0 - common / total)
-            ),
-            "entry": entry,
+            "selection_coverage": selection_coverage * 100.0,
+            "common": common, "within": within, "exact": exact,
+            "median_relative_difference": median_rel,
+            "days_ago": days_ago, "time_weight": time_weight,
+            "same_league": same_league, "entry": entry, "candidate_date": candidate_date,
         })
 
-    # Match the backtest ranking keys; scores are not referenced.
-    candidates.sort(key=lambda c: str(c["entry"].get("date") or ""), reverse=True)
-    if method == "family_relative":
-        candidates.sort(key=lambda c: (
-            c["family_mean_relative_difference"], -c["family_coverage"],
-            -c["coverage"], -c["exact"], -c["common"]
-        ))
-    elif method == "family_js":
-        candidates.sort(key=lambda c: (
-            c["family_js_distance"], -c["js_family_coverage"],
-            -c["coverage"], -c["exact"], -c["common"]
-        ))
-    elif method == "family_js_penalty":
-        candidates.sort(key=lambda c: (
-            c["family_js_penalty_score"], -c["js_family_coverage"],
-            -c["coverage"], -c["exact"], -c["common"]
-        ))
+    if diagnostics is not None:
+        diagnostics.update({
+            "scanned": scanned, "qualified": len(pool), "reference_markets": total,
+            "reference_families": len(ref_families), "class_counts": class_counts,
+        })
+    if not pool:
+        return []
+    distances = sorted(p["d_js"] for p in pool)
+    d_scale = max(0.02, distances[len(distances) // 2])  # veriye uyarlanan ölçek: medyan uzaklık
+    for p in pool:
+        similarity = exp(-p["d_js"] / d_scale)
+        bonus = 1.0 + PREDICTION_LEAGUE_BONUS if p["same_league"] else 1.0
+        p["bcss"] = min(1.0, similarity * p["c_eff"] * p["q_tol"] * bonus)
+    if diagnostics is not None:
+        diagnostics["d_scale"] = d_scale
+    pool.sort(key=lambda p: (-p["bcss"], -p["c_eff"], -p["exact"], -p["common"], -p["candidate_date"].timestamp()))
+    return pool
+
+
+def bcss_predict_scores(candidates, k=50):
+    """BCSS sıralı adaylardan skor olasılıklarını (Poisson yumuşatmalı) hesaplar."""
+    from math import exp, factorial
+
+    usable = []
+    for candidate in candidates[:max(k, PREDICTION_LAMBDA_NEIGHBORS)]:
+        try:
+            home = int(float(candidate["entry"].get("home_score")))
+            away = int(float(candidate["entry"].get("away_score")))
+        except (TypeError, ValueError):
+            continue
+        weight = (candidate["bcss"] ** PREDICTION_SHARPNESS) * candidate["time_weight"]
+        usable.append((min(home, PREDICTION_MAX_GOALS), min(away, PREDICTION_MAX_GOALS), candidate, weight))
+    if not usable:
+        return None
+
+    lambda_rows = usable[:PREDICTION_LAMBDA_NEIGHBORS]
+    lambda_weight = sum(row[3] for row in lambda_rows)
+    if lambda_weight <= 0:
+        return None
+    lam_home = sum(row[3] * row[0] for row in lambda_rows) / lambda_weight
+    lam_away = sum(row[3] * row[1] for row in lambda_rows) / lambda_weight
+
+    sample = usable[:k]
+    sample_weight = sum(row[3] for row in sample)
+    sample_weight2 = sum(row[3] ** 2 for row in sample)
+    empirical, groups = {}, {}
+    for home, away, candidate, weight in sample:
+        empirical[(home, away)] = empirical.get((home, away), 0.0) + weight / sample_weight
+        group = groups.setdefault((home, away), {"count": 0, "bcss": []})
+        group["count"] += 1
+        group["bcss"].append(candidate["bcss"])
+
+    def _pmf(lam):
+        lam = max(lam, 0.05)
+        return [exp(-lam) * lam ** n / factorial(n) for n in range(PREDICTION_MAX_GOALS + 1)]
+
+    pmf_home, pmf_away = _pmf(lam_home), _pmf(lam_away)
+    blend = PREDICTION_EMPIRICAL_BLEND
+    probs = {}
+    for h in range(PREDICTION_MAX_GOALS + 1):
+        for a in range(PREDICTION_MAX_GOALS + 1):
+            probs[(h, a)] = blend * empirical.get((h, a), 0.0) + (1.0 - blend) * pmf_home[h] * pmf_away[a]
+    norm = sum(probs.values()) or 1.0
+    probs = {key: value / norm for key, value in probs.items()}
+
+    mean_bcss = sum(row[2]["bcss"] for row in sample) / len(sample)
+    effective_n = (sample_weight ** 2 / sample_weight2) if sample_weight2 else 0.0
+    ranked = sorted(probs.items(), key=lambda item: item[1], reverse=True)
+    rows = []
+    for (h, a), p in ranked[:8]:
+        group = groups.get((h, a))
+        rows.append({
+            "home": h, "away": a, "prob": p * 100.0,
+            "count": group["count"] if group else 0,
+            "empirical": empirical.get((h, a), 0.0) * 100.0,
+            "poisson": pmf_home[h] * pmf_away[a] * 100.0,
+            "mean_bcss": (sum(group["bcss"]) / len(group["bcss"])) if group else None,
+        })
+    low_sample = len(sample) < PREDICTION_MIN_SAMPLE
+    if low_sample:
+        reliability = "Düşük (örneklem < %d)" % PREDICTION_MIN_SAMPLE
+    elif mean_bcss >= 0.50 and effective_n >= 20:
+        reliability = "Yüksek"
+    elif mean_bcss >= 0.30 and effective_n >= 12:
+        reliability = "Orta"
     else:
-        candidates.sort(key=lambda c: (
-            c["mean_relative_difference"], -c["coverage"], -c["exact"], -c["common"]
-        ))
-    return candidates
+        reliability = "Düşük"
+    home_win = sum(p for (h, a), p in probs.items() if h > a) * 100.0
+    draw = sum(p for (h, a), p in probs.items() if h == a) * 100.0
+    away_win = sum(p for (h, a), p in probs.items() if h < a) * 100.0
+    over_25 = sum(p for (h, a), p in probs.items() if h + a >= 3) * 100.0
+    btts = sum(p for (h, a), p in probs.items() if h > 0 and a > 0) * 100.0
+    return {
+        "rows": rows, "probs": probs, "n": len(sample), "k": k,
+        "lambda_home": lam_home, "lambda_away": lam_away,
+        "mean_bcss": mean_bcss, "effective_n": effective_n,
+        "low_sample": low_sample, "reliability": reliability,
+        "home_win": home_win, "draw": draw, "away_win": away_win,
+        "over_25": over_25, "btts": btts,
+    }
 
 
 current_markets = st.session_state.get("current_markets")
@@ -549,53 +679,58 @@ if current_markets is not None and selected_fixture:
                 st.caption("Kaynak: BSD consensus. Her satır bir pazar + seçim + varsa çizgi/periyot kombinasyonudur.")
             else:
                 st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
-        st.markdown("##### Tahmin skor · dört formülün karşılaştırması")
+        st.markdown("##### Tahmin skor · BCSS modeli")
         if current_markets:
-            _prediction_methods = {
-                "raw_relative": "Mevcut · raw_relative",
-                "family_relative": "Family Relative",
-                "family_js": "Family JS",
-                "family_js_penalty": "Family JS + kapsama cezası",
-            }
-            _method_descriptions = {
-                "raw_relative": "Ortak pazar seçimlerindeki ortalama mutlak göreli oran farkı.",
-                "family_relative": "Pazar + periyot + çizgi ailelerini eşit ağırlıklandıran göreli fark.",
-                "family_js": "Aile bazında normalize ters-oran dağılımlarının Jensen–Shannon uzaklığı.",
-                "family_js_penalty": "Family JS uzaklığına eksik aile (%10) ve pazar seçimi (%5) kapsama cezası.",
-            }
+            _ctl1, _ctl2, _ctl3, _ctl4 = st.columns(4)
+            _profile = _ctl1.selectbox(
+                "Pazar ağırlık profili",
+                list(PREDICTION_PROFILE_LABELS),
+                format_func=lambda key: PREDICTION_PROFILE_LABELS[key],
+                key="bcss_profile",
+            )
+            _min_eff = _ctl2.slider(
+                "Minimum etkin kapsama", 0.10, 0.95, 0.50, 0.05, key="bcss_min_eff",
+                help="Aday maçın, bu maçın pazar ailelerini ve seçimlerini ne kadar kapsadığı (0–1).",
+            )
+            _sample_k = _ctl3.selectbox(
+                "Örneklem büyüklüğü (en yakın K maç)", [20, 50, 100], index=1, key="bcss_sample_k",
+            )
+            _window_days = _ctl4.selectbox(
+                "Zaman penceresi", [0, 1, 2, 3, 7, 14],
+                format_func=lambda days: "Tüm arşiv (zaman çürümeli)" if days == 0 else f"Son {days} gün",
+                key="bcss_window_days",
+            )
             st.caption(
-                "Dört formülün her biri kendi sıralamasına göre en yakın iki geçmiş maçı gösterir. "
-                "Geçmiş skorlar sıralamaya dahil edilmez; yalnızca benzer maçın gerçekleşmiş sonucudur. "
-                "Tahmin skor hücresinde skorun gösterilmesi için ortak seçimlerin en az %50’si ±%1,75 toleransında olmalıdır."
+                "BCSS = benzerlik (aile-ağırlıklı Jensen–Shannon) × etkin kapsama × tolerans kalitesi. "
+                "Geçmiş skorlar sıralamaya girmez; yalnızca benzer maçın gerçekleşmiş sonucudur ve yalnızca "
+                "bu maçın başlama saatinden önce oynanmış maçlar aday olur."
             )
             _market_fingerprint = tuple(sorted(
                 (str(identity), str(_odds_decimal(item.get("price"))))
                 for identity, item in current_markets.items()
             ))
             _predict_key = (
-                str(selected_fixture.get("id")),
-                _market_fingerprint,
-                PREDICTION_TOLERANCE,
-                PREDICTION_TOLERANCE_MIN_MATCH_RATIO,
-                PREDICTION_MIN_COVERAGE,
-                str(selected_fixture.get("date") or ""),
-                tuple(_prediction_methods),
-                "all-four-formulas-top-two+tolerance-qualified+strict-pre-match-v2",
+                str(selected_fixture.get("id")), _market_fingerprint, str(selected_fixture.get("date") or ""),
+                _profile, _min_eff, PREDICTION_TIME_HALF_LIFE_DAYS, "bcss-v1",
             )
-            if st.session_state.get("prediction_cache_key") != _predict_key:
-                _results_by_method = {}
-                for _method in _prediction_methods:
-                    _results_by_method[_method] = _predict_scores(
+            if st.session_state.get("bcss_cache_key") != _predict_key:
+                _bcss_diag = {}
+                with st.spinner("BCSS: arşivdeki tüm maçlar karşılaştırılıyor..."):
+                    st.session_state["bcss_cache"] = bcss_rank(
                         current_markets,
                         exclude_event_id=selected_fixture.get("id"),
                         target_date=selected_fixture.get("date"),
-                        method=_method,
+                        target_league=_league_label(selected_fixture),
+                        profile=_profile,
+                        min_eff_coverage=_min_eff,
+                        diagnostics=_bcss_diag,
                     )
-                st.session_state["prediction_cache"] = _results_by_method
-                st.session_state["prediction_cache_key"] = _predict_key
-            _results_by_method = st.session_state.get("prediction_cache") or {}
-            # Preserve the original score-distribution model: use all raw-relative ranked candidates.
-            _all_matches = _results_by_method.get("raw_relative") or []
+                st.session_state["bcss_diag"] = _bcss_diag
+                st.session_state["bcss_cache_key"] = _predict_key
+            _bcss_all = st.session_state.get("bcss_cache") or []
+            _bcss_diag = st.session_state.get("bcss_diag") or {}
+            _bcss_pool = [c for c in _bcss_all if _window_days == 0 or c["days_ago"] <= _window_days]
+            _bcss_pred = bcss_predict_scores(_bcss_pool, _sample_k) if _bcss_pool else None
 
             def _goal_text(value):
                 try:
@@ -603,165 +738,104 @@ if current_markets is not None and selected_fixture:
                 except (TypeError, ValueError):
                     return "?"
 
-            _comparison_rows = []
-            for _method, _label in _prediction_methods.items():
-                _method_matches = (_results_by_method.get(_method) or [])[:2]
-                for _rank, _candidate in enumerate(_method_matches, start=1):
-                    _entry = _candidate["entry"]
-                    if _method == "raw_relative":
-                        _formula_distance = f"%{_candidate['mean_relative_difference'] * 100:.3f}"
-                    elif _method == "family_relative":
-                        _value = _candidate["family_mean_relative_difference"]
-                        _formula_distance = f"%{_value * 100:.3f}" if _value != float("inf") else "—"
-                    elif _method == "family_js":
-                        _value = _candidate["family_js_distance"]
-                        _formula_distance = f"{_value:.4f}" if _value != float("inf") else "—"
-                    else:
-                        _value = _candidate["family_js_penalty_score"]
-                        _formula_distance = f"{_value:.4f}" if _value != float("inf") else "—"
-                    _comparison_rows.append({
-                        "Formül": _label,
-                        "Sıra": _rank,
-                        "Tahmin skor": (
-                            f"{_goal_text(_entry.get('home_score'))}–{_goal_text(_entry.get('away_score'))}"
-                            if _candidate["common"] > 0
-                            and _candidate["within"] / _candidate["common"] >= PREDICTION_TOLERANCE_MIN_MATCH_RATIO
-                            else "Tolerans dışı"
-                        ),
-                        "Formül uzaklığı": _formula_distance,
-                        "Eşleşme %": f"{_candidate['pct']:.1f}%",
-                        "Pazar kapsama %": f"{_candidate['coverage']:.1f}%",
-                        "Düzeltilmiş eşleşme %": f"{_candidate['adjusted_pct']:.1f}%",
-                        f"%{PREDICTION_TOLERANCE * 100:.2f} tolerans içindeki seçim": f"{_candidate['within']}/{_candidate['common']}",
-                        "Geçmiş karşılaşma": f"{_entry.get('home_team') or '—'} – {_entry.get('away_team') or '—'}",
-                        "Tarih": _entry.get("date") or "—",
-                        "Lig": _league_label(_entry) or "—",
-                    })
-            if not _comparison_rows:
+            if _prediction_parse_dt(selected_fixture.get("date")) is None:
+                st.warning("Seçilen maçın tarihi okunamadığı için maç öncesi karşılaştırma yapılamadı.")
+            elif not _bcss_pred:
                 st.info(
-                    "Dört formülde de yeterli ortak pazarı olan, skoru bilinen geçmiş maç bulunamadı."
+                    "Bu ayarlarla yeterli ortak pazarı olan, skoru bilinen geçmiş maç bulunamadı. "
+                    "Minimum etkin kapsamayı düşürmeyi veya zaman penceresini genişletmeyi dene."
                 )
-            else:
-                st.dataframe(_comparison_rows, use_container_width=True, hide_index=True)
-                st.caption(
-                    "Formül uzaklığı sütununda düşük değer daha iyi sıralama uyumunu ifade eder; "
-                    "raw_relative ve Family Relative yüzde fark, JS sütunları uzaklık skorudur. "
-                    f"Tahmin skorunun gösterilmesi için ortak seçimlerin en az %{PREDICTION_TOLERANCE_MIN_MATCH_RATIO * 100:.0f}’si ±%{PREDICTION_TOLERANCE * 100:.2f} içinde olmalıdır. "
-                    + " ".join(f"{label}: {description}" for key, label in _prediction_methods.items()
-                               for description in [_method_descriptions[key]])
-                )
-                st.markdown("##### Maçtan önceki günlerdeki benzer maçların skor dağılımı")
-                from datetime import date as _date_type, datetime as _datetime_type, timedelta as _timedelta
-
-                def _calendar_date(value):
-                    if value in (None, ""):
-                        return None
-                    if isinstance(value, _datetime_type):
-                        return value.date()
-                    if isinstance(value, _date_type):
-                        return value
-                    _date_text = str(value).strip()
-                    try:
-                        return _datetime_type.fromisoformat(_date_text.replace("Z", "+00:00")).date()
-                    except (TypeError, ValueError):
-                        try:
-                            return _date_type.fromisoformat(_date_text[:10])
-                        except (TypeError, ValueError):
-                            return None
-
-                _target_date = _calendar_date(selected_fixture.get("date"))
-                _lookback_days = st.selectbox(
-                    "Maçtan önceki kaç gün incelensin?",
-                    [1, 2, 3],
-                    index=1,
-                    format_func=lambda days: f"Son {days} gün",
-                    key="prediction_score_lookback_days",
-                )
-                _sample_options = [10, 20, 50, 100, 200]
-                _sample_k = st.selectbox(
-                    "Bu dönem içindeki en yakın maç sayısı",
-                    _sample_options,
-                    index=1,
-                    key="prediction_score_nearest_k",
-                )
-                if _target_date is not None:
-                    _window_start = _target_date - _timedelta(days=_lookback_days)
-                    _window_matches = [
-                        candidate for candidate in _all_matches
-                        if (_candidate_date := _calendar_date(candidate["entry"].get("date"))) is not None
-                        and _window_start <= _candidate_date < _target_date
-                    ]
-                    _nearest_sample = _window_matches[:_sample_k]
-                else:
-                    _window_start = None
-                    _window_matches = []
-                    _nearest_sample = []
-
-                if _nearest_sample:
-                    from collections import defaultdict
-
-                    _score_groups = defaultdict(list)
-                    for _candidate in _nearest_sample:
-                        _historical_entry = _candidate["entry"]
-                        _score_key = (
-                            _goal_text(_historical_entry.get("home_score")),
-                            _goal_text(_historical_entry.get("away_score")),
-                        )
-                        _score_groups[_score_key].append(_candidate)
-
-                    _score_distribution = []
-                    for (_home_goals, _away_goals), _group in _score_groups.items():
-                        _count = len(_group)
-                        _score_distribution.append({
-                            "Skor": f"{_home_goals}–{_away_goals}",
-                            "Tekrar": _count,
-                            "Örneklem payı %": _count / len(_nearest_sample) * 100.0,
-                            "Ortalama eşleşme %": sum(x["pct"] for x in _group) / _count,
-                            "Ortalama kapsama %": sum(x["coverage"] for x in _group) / _count,
-                            "Ortalama düzeltilmiş %": sum(x["adjusted_pct"] for x in _group) / _count,
-                            "En yüksek eşleşme %": max(x["pct"] for x in _group),
-                        })
-                    _score_distribution.sort(
-                        key=lambda row: (row["Tekrar"], row["Ortalama eşleşme %"]),
-                        reverse=True,
-                    )
+                if _bcss_diag:
                     st.caption(
-                        f"{_window_start.isoformat()} – {(_target_date - _timedelta(days=1)).isoformat()} tarihleri arasında "
-                        f"oynanan {len(_window_matches)} benzer maç bulundu; benzerlik sırasındaki ilk "
-                        f"{len(_nearest_sample)} sonuçlanmış maç incelendi. "
-                        "Örneklem payı yalnızca seçilen geçmiş dönem içindeki tekrar oranıdır; gelecek maç için kalibre edilmiş olasılık değildir."
+                        f"Taranan maç: {_bcss_diag.get('scanned', 0):,} · kapsama şartını geçen: {_bcss_diag.get('qualified', 0):,}"
                     )
-                    st.dataframe(
-                        [
-                            {
-                                **row,
-                                "Örneklem payı %": f"{row['Örneklem payı %']:.1f}%",
-                                "Ortalama eşleşme %": f"{row['Ortalama eşleşme %']:.1f}%",
-                                "Ortalama kapsama %": f"{row['Ortalama kapsama %']:.1f}%",
-                                "Ortalama düzeltilmiş %": f"{row['Ortalama düzeltilmiş %']:.1f}%",
-                                "En yüksek eşleşme %": f"{row['En yüksek eşleşme %']:.1f}%",
-                            }
-                            for row in _score_distribution
-                        ],
-                        use_container_width=True,
-                        hide_index=True,
+            else:
+                _top_cols = st.columns(4)
+                for _idx, _row in enumerate(_bcss_pred["rows"][:3], start=1):
+                    _top_cols[_idx - 1].metric(
+                        f"Tahmin skor {_idx}" + (" (en olası)" if _idx == 1 else ""),
+                        f"{_row['home']}–{_row['away']}",
+                        f"%{_row['prob']:.1f} · {_row['count']}/{_bcss_pred['n']}",
+                        delta_color="off",
                     )
-                else:
-                    if _target_date is None:
-                        st.warning("Seçilen maçın tarihi okunamadığı için maç öncesi dönem hesaplanamadı.")
-                    else:
-                        st.info(
-                            f"{_window_start.isoformat()} – {(_target_date - _timedelta(days=1)).isoformat()} "
-                            "aralığında ortak pazar ve skor koşullarını sağlayan geçmiş maç bulunamadı."
-                        )
-
+                _top_cols[3].metric(
+                    "Güven", _bcss_pred["reliability"],
+                    f"ort. BCSS {_bcss_pred['mean_bcss']:.2f}", delta_color="off",
+                )
+                if _bcss_pred["low_sample"]:
+                    st.warning(
+                        f"Örneklem küçük ({_bcss_pred['n']} maç < {PREDICTION_MIN_SAMPLE}); skor tahmini düşük güvenlidir. "
+                        "Zaman penceresini genişletmeyi veya minimum etkin kapsamayı düşürmeyi dene."
+                    )
+                _res_cols = st.columns(5)
+                _res_cols[0].metric("Ev galibiyeti (1)", f"%{_bcss_pred['home_win']:.1f}")
+                _res_cols[1].metric("Beraberlik (X)", f"%{_bcss_pred['draw']:.1f}")
+                _res_cols[2].metric("Deplasman (2)", f"%{_bcss_pred['away_win']:.1f}")
+                _res_cols[3].metric("2.5 Üst", f"%{_bcss_pred['over_25']:.1f}")
+                _res_cols[4].metric("KG Var", f"%{_bcss_pred['btts']:.1f}")
                 st.caption(
-                    "Sıralama, ortak pazarlardaki ortalama göreli oran farkının en küçüğüne göre yapılır; "
-                    "tolerans yüzdesi yalnızca ek eşleşme göstergesidir. "
-                    f"Oranlar {len(current_markets)} pazar kimliğinde, 0.001 hassasiyetinde karşılaştırılır. "
-                    f"%{PREDICTION_TOLERANCE * 100:.2f} tolerans içindeki pazar sayısı ayrıca gösterilir. "
-                    "Yalnızca referans maçın başlama saatinden önce oynanmış, pazarların en az yarısını paylaşan "
-                    "ve tam zaman skoru bilinen maçlar aday sayılır."
+                    f"Beklenen gol (ev–dep): {_bcss_pred['lambda_home']:.2f} – {_bcss_pred['lambda_away']:.2f}. "
+                    "Yüzdeler modelin tahminidir; kalibre edilmiş bahis olasılığı değildir. "
+                    "Tek bir skorun olasılığı futbolda doğası gereği düşüktür (genelde %8–15)."
+                )
+
+                st.markdown("**BCSS sıralamasında en benzer 5 maç**")
+                st.dataframe(
+                    [
+                        {
+                            "Sıra": _rank,
+                            "Geçmiş karşılaşma": f"{_c['entry'].get('home_team') or '—'} – {_c['entry'].get('away_team') or '—'}",
+                            "MS skoru": f"{_goal_text(_c['entry'].get('home_score'))}–{_goal_text(_c['entry'].get('away_score'))}",
+                            "BCSS": f"{_c['bcss']:.3f}",
+                            "JS uzaklığı": f"{_c['d_js']:.4f}",
+                            "Etkin kapsama": f"{_c['c_eff']:.2f}",
+                            "Tolerans kalitesi": f"{_c['q_tol']:.2f}",
+                            "Aile kapsama %": f"{_c['family_coverage']:.0f}%",
+                            "Dinamik tolerans içi": f"{_c['within']}/{_c['common']}",
+                            "Tam oran": _c["exact"] if _c["exact"] else "",
+                            "Tarih": _c["entry"].get("date") or "—",
+                            "Lig": _league_label(_c["entry"]) or "—",
+                        }
+                        for _rank, _c in enumerate(_bcss_pool[:5], start=1)
+                    ],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+                st.markdown(f"**Skor olasılıkları · en yakın {_bcss_pred['n']} maç (en olası 8)**")
+                st.dataframe(
+                    [
+                        {
+                            "Skor": f"{_r['home']}–{_r['away']}",
+                            "Model olasılığı": f"{_r['prob']:.1f}%",
+                            "Örneklemde": f"{_r['count']}/{_bcss_pred['n']}",
+                            "Ağırlıklı pay": f"{_r['empirical']:.1f}%",
+                            "Poisson payı": f"{_r['poisson']:.1f}%",
+                            "Ort. BCSS": f"{_r['mean_bcss']:.2f}" if _r["mean_bcss"] is not None else "—",
+                        }
+                        for _r in _bcss_pred["rows"]
+                    ],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+                _class_text = ", ".join(
+                    f"{PREDICTION_CLASS_LABELS[key]} {count}"
+                    for key, count in (_bcss_diag.get("class_counts") or {}).items() if count
+                )
+                st.caption(
+                    "Skor olasılığı = %20 benzer maçların ağırlıklı skor frekansı + %80 Poisson(λ). λ, en yakın "
+                    f"~{PREDICTION_LAMBDA_NEIGHBORS} maçın BCSS^{PREDICTION_SHARPNESS:.0f} × zaman çürümesi (yarı ömür "
+                    f"{PREDICTION_TIME_HALF_LIFE_DAYS:.0f} gün) ağırlıklı gol ortalamasıdır. Tolerans dinamiktir: "
+                    f"%{PREDICTION_TOLERANCE_LOW * 100:.1f} (oran ≤ {PREDICTION_TOLERANCE_ODDS_LOW:.2f}) – "
+                    f"%{PREDICTION_TOLERANCE_HIGH * 100:.1f} (oran ≥ {PREDICTION_TOLERANCE_ODDS_HIGH:.2f}). "
+                    "Aynı lig BCSS'ye +%5 bonus verir. Tam oran = 3 ondalıkta birebir aynı oran (yoksa boş)."
+                )
+                st.caption(
+                    f"Tanı: bu maçın {_bcss_diag.get('reference_markets', 0)} pazar seçimi, "
+                    f"{_bcss_diag.get('reference_families', 0)} pazar ailesi ({_class_text}) · "
+                    f"taranan maç {_bcss_diag.get('scanned', 0):,} · şartları geçen {_bcss_diag.get('qualified', 0):,} · "
+                    f"etkin örnek {_bcss_pred['effective_n']:.0f} · uzaklık ölçeği {_bcss_diag.get('d_scale', 0):.3f}. "
+                    "'Diğer' sayısı çok yüksekse pazar adları sınıflandırılamamış olabilir."
                 )
         if st.button("TÜM PAZARLARLA GEÇMİŞ MAÇLARI KARŞILAŞTIR  →", type="primary", use_container_width=True, disabled=not bool(current_markets)):
             with st.spinner("Tüm pazarlar tarihsel açılış oranlarıyla karşılaştırılıyor..."):
