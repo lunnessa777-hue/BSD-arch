@@ -290,7 +290,7 @@ if fixtures:
                         st.error(str(exc))
 
 PREDICTION_TOLERANCE = 0.03      # ±0.03 absolute odds difference (exact odds are included)
-PREDICTION_MIN_COVERAGE = 0.50    # a candidate must share at least half of the reference markets
+PREDICTION_MIN_COVERAGE = 0.5    # a candidate must share at least half of the reference markets
 
 
 def _predict_scores(current_markets, exclude_event_id=None):
