@@ -289,16 +289,23 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.01500      # ±0.15 absolute odds difference (exact odds are included)
-PREDICTION_MIN_COVERAGE = 0.3    # a candidate must share at least half of the reference markets
+PREDICTION_TOLERANCE = 0.01500      # ±0.015 mutlak oran farkı (tam oranlar da dahil)
+PREDICTION_MIN_COVERAGE = 0.3       # aday maç, referans pazarların en az %30'unu paylaşmalı
+PREDICTION_EXACT_DECIMALS = 2       # "tam oran" = iki ondalığa yuvarlanınca birebir aynı oran
+PREDICTION_MIN_EXACT = 2            # her tahmin için hedeflenen en az tam oran sayısı
+PREDICTION_COVERAGE_FALLBACKS = (0.3, 0.2, 0.1)  # tam oran yetmezse ortak pazar şartı kademeli gevşetilir
 
 
 def _predict_scores(current_markets, exclude_event_id=None):
-    """Scan every archived match and return the 2 with the highest match %.
+    """Arşivdeki tüm maçları tarar ve en iyi 2 maçı döndürür.
 
-    A market matches when the odds are exactly equal or differ by at most
-    PREDICTION_TOLERANCE. Match % = matching markets / markets present in both
-    matches. Only matches with a known full-time score can be candidates.
+    - Bir pazar, oranlar tam eşitse ya da fark <= PREDICTION_TOLERANCE ise eşleşir.
+    - Tam oran: oranlar PREDICTION_EXACT_DECIMALS ondalığa yuvarlanınca aynıysa sayılır
+      (64 pazarlı maçlarda ham float eşitliği çoğu zaman 0 çıktığı için).
+    - Önce en az PREDICTION_MIN_EXACT tam oranı olan adaylar tercih edilir. Bu sayıya ulaşan
+      2 aday bulunamazsa ortak pazar şartı kademeli gevşetilir (30% -> 20% -> 10%),
+      yine de yetmezse en çok tam orana sahip adaylarla tamamlanır.
+    - Sadece MS skoru bilinen maçlar aday olabilir.
     """
     from math import ceil
 
@@ -312,7 +319,9 @@ def _predict_scores(current_markets, exclude_event_id=None):
     total = len(reference)
     if not total:
         return []
-    min_common = max(1, ceil(total * PREDICTION_MIN_COVERAGE))
+
+    lowest_coverage = min(PREDICTION_COVERAGE_FALLBACKS + (PREDICTION_MIN_COVERAGE,))
+    floor_common = max(1, ceil(total * lowest_coverage))
     candidates = []
     for entry in history:
         if exclude_event_id is not None and str(entry.get("event_id")) == str(exclude_event_id):
@@ -331,24 +340,54 @@ def _predict_scores(current_markets, exclude_event_id=None):
                 continue
             common += 1
             difference = round(abs(ref_price - price), 3)
-            if difference == 0:
+            is_exact = (
+                difference == 0
+                or round(ref_price, PREDICTION_EXACT_DECIMALS) == round(price, PREDICTION_EXACT_DECIMALS)
+            )
+            if is_exact:
                 exact += 1
-            if difference <= PREDICTION_TOLERANCE:
+            if is_exact or difference <= PREDICTION_TOLERANCE:
                 within += 1
-        if common < min_common:
+        if common < floor_common:
             continue
         candidates.append({
             "pct": within / common * 100.0,
             "exact": exact,
             "within": within,
             "common": common,
+            "coverage": common / total,
             "entry": entry,
         })
-    candidates.sort(
-        key=lambda c: (c["pct"], c["within"], c["exact"], str(c["entry"].get("date") or "")),
-        reverse=True,
-    )
-    return candidates[:2]
+
+    def _rank(c):
+        return (c["pct"], c["exact"], c["within"], str(c["entry"].get("date") or ""))
+
+    chosen = []
+    chosen_ids = set()
+
+    def _add(pool):
+        for c in sorted(pool, key=_rank, reverse=True):
+            key = id(c)
+            if key in chosen_ids:
+                continue
+            chosen.append(c)
+            chosen_ids.add(key)
+            if len(chosen) == 2:
+                return
+
+    # 1) Kapsam şartını gevşeterek en az PREDICTION_MIN_EXACT tam oranlı 2 aday ara
+    for coverage in PREDICTION_COVERAGE_FALLBACKS:
+        need = max(1, ceil(total * coverage))
+        _add([c for c in candidates if c["common"] >= need and c["exact"] >= PREDICTION_MIN_EXACT])
+        if len(chosen) == 2:
+            break
+    # 2) Hâlâ eksikse tam oranı en çok olan adaylarla tamamla
+    if len(chosen) < 2:
+        need = max(1, ceil(total * PREDICTION_MIN_COVERAGE))
+        pool = [c for c in candidates if c["common"] >= need] or candidates
+        _add(sorted(pool, key=lambda c: (c["exact"],) + _rank(c), reverse=True))
+    chosen.sort(key=lambda c: (c["exact"] >= PREDICTION_MIN_EXACT,) + _rank(c), reverse=True)
+    return chosen[:2]
 
 
 current_markets = st.session_state.get("current_markets")
@@ -375,7 +414,10 @@ if current_markets is not None and selected_fixture:
                 st.warning("Bu maç için arşivde karşılaştırılabilir pazar oranı bulunamadı.")
         st.markdown("##### Tahmin skor")
         if current_markets:
-            _predict_key = (str(selected_fixture.get("id")), len(current_markets))
+            _predict_key = (
+                str(selected_fixture.get("id")), len(current_markets),
+                PREDICTION_TOLERANCE, PREDICTION_MIN_EXACT, PREDICTION_EXACT_DECIMALS,
+            )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 st.session_state["prediction_cache"] = _predict_scores(
                     current_markets, exclude_event_id=selected_fixture.get("id")
@@ -408,6 +450,7 @@ if current_markets is not None and selected_fixture:
                             "Tam oran": _c["exact"],
                             f"±{PREDICTION_TOLERANCE:.2f} içinde": _c["within"],
                             "Ortak pazar": _c["common"],
+                            "Kapsam": f"{_c['coverage'] * 100:.0f}%",
                             "Ev sahibi": _c["entry"].get("home_team") or "—",
                             "Deplasman": _c["entry"].get("away_team") or "—",
                             "Tarih": _c["entry"].get("date") or "—",
@@ -420,8 +463,9 @@ if current_markets is not None and selected_fixture:
                 )
                 st.caption(
                     f"Arşivdeki tüm maçlar, bu maçın {len(current_markets)} pazar oranıyla tam oran ve ±{PREDICTION_TOLERANCE:.2f} toleransla "
-                    "karşılaştırıldı. Eşleşme % = eşleşen pazar ÷ iki maçta da bulunan pazar. "
-                    "Yalnızca pazarların en az yarısını paylaşan ve skoru bilinen maçlar aday sayılır."
+                    f"karşılaştırıldı. Tam oran = {PREDICTION_EXACT_DECIMALS} ondalığa yuvarlanınca aynı oran. "
+                    f"Önce en az {PREDICTION_MIN_EXACT} tam oranı olan maçlar seçilir; bulunamazsa ortak pazar şartı kademeli gevşetilir. "
+                    "Eşleşme % = eşleşen pazar ÷ iki maçta da bulunan pazar."
                 )
         if st.button("TÜM PAZARLARLA GEÇMİŞ MAÇLARI KARŞILAŞTIR  →", type="primary", use_container_width=True, disabled=not bool(current_markets)):
             with st.spinner("Tüm pazarlar tarihsel açılış oranlarıyla karşılaştırılıyor..."):
