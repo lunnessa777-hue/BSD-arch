@@ -882,7 +882,7 @@ def rank_historical_market_matches(
         return [], stats
     ranked = []
     total = len(current_markets)
-    tolerance = 0.04
+    tolerance = ODDS_TOLERANCE
     for item in history:
         if exclude_event_id is not None and str(item.get("event_id")) == str(exclude_event_id):
             continue
