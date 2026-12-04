@@ -871,11 +871,11 @@ def rank_historical_market_matches(
     current_markets: dict[str, dict],
     exclude_event_id: int | str | None = None,
 ) -> tuple[list[dict], dict]:
-    """Rank archived matches by the original per-selection similarity score.
+    """Rank archived matches by 5% odds-tolerance match rate, then similarity.
 
-    The 5% tolerance count is retained as a diagnostic only and does not affect
-    ranking. Missing historical selections continue to contribute zero to the
-    per-fixture similarity score.
+    Missing historical selections count as non-matches in the per-fixture
+    similarity score. Tolerance rate is normalized by matched selections so
+    candidates with more shared markets do not win on raw counts alone.
     """
     history, stats = historical_market_index()
     if not current_markets:
@@ -916,6 +916,7 @@ def rank_historical_market_matches(
             })
     ranked.sort(
         key=lambda x: (
+            x["tolerance_match_pct"],
             x["similarity_pct"],
             x["matched_selections"],
             str(x.get("date") or ""),
