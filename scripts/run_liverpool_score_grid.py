@@ -100,7 +100,8 @@ def evaluate(current, history, mode, tolerance_pct, coverage_pct):
         if common < min_common:
             continue
         candidates.append({
-            "match_pct": within / common * 100.0,
+            "match_pct": within / total * 100.0,
+            "match_rate_on_common_pct": within / common * 100.0,
             "exact": exact,
             "within": within,
             "common": common,
@@ -109,7 +110,7 @@ def evaluate(current, history, mode, tolerance_pct, coverage_pct):
         })
     candidates.sort(
         key=lambda c: (
-            c["match_pct"], c["coverage_pct"], c["within"], c["exact"],
+            c["match_pct"], c["coverage_pct"], c["match_rate_on_common_pct"], c["within"], c["exact"],
             str(c["entry"].get("date") or ""),
         ),
         reverse=True,
@@ -121,6 +122,7 @@ def evaluate(current, history, mode, tolerance_pct, coverage_pct):
             "rank": rank,
             "predicted_score": score_text(entry),
             "match_pct": round(candidate["match_pct"], 3),
+            "match_rate_on_common_pct": round(candidate["match_rate_on_common_pct"], 3),
             "coverage_pct": round(candidate["coverage_pct"], 3),
             "within_tolerance": candidate["within"],
             "exact_odds": candidate["exact"],
@@ -177,6 +179,7 @@ def main():
         "closing_target_markets": len(closing),
         "archive_index_stats": stats,
         "test_count": len(results),
+        "score_definition": "Primary score match percentage = within-tolerance market matches / all usable target markets. Conditional match rate = within-tolerance matches / common markets and is reported separately, not used as the primary ranking metric.",
         "grid_definition": (
             "4 relative-tolerance modes x 5 tolerance levels x 5 coverage thresholds "
             "+ exact mode x 5 coverage thresholds = 105 distinct configurations. "
