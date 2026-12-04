@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a coverage-controlled Liverpool-Manchester United odds diagnostic."""
+"""Run 105 distinct, coverage-controlled Liverpool-Manchester United odds configurations."""
 from __future__ import annotations
 
 import json
