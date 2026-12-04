@@ -6,7 +6,7 @@ The Streamlit entry point is `streamlit_app.py`. The existing Flask prototype re
 
 1. Keep this GitHub repository private.
 2. In Streamlit Community Cloud, choose **Create app**.
-3. Select repository `lunnessa777-hue/BSD-arch`, branch `main`, and main file path `streamlit_app.py`.
+3. Select repository `nuyyyc8-png/BSD-arch`, branch `main`, and main file path `streamlit_app.py`.
 4. If the private repository is not listed, authorize Streamlit Community Cloud to access this private GitHub repository in the GitHub app installation settings.
 5. In the app's **Settings → Secrets**, add the values below. Do not commit real secrets to GitHub.
 
