@@ -291,9 +291,9 @@ if fixtures:
 
 PREDICTION_TOLERANCE = 0.01500      # ±0.015 mutlak oran farkı (tam oranlar da dahil)
 PREDICTION_MIN_COVERAGE = 0.3       # aday maç, referans pazarların en az %30'unu paylaşmalı
-PREDICTION_EXACT_DECIMALS = 2       # "tam oran" = iki ondalığa yuvarlanınca birebir aynı oran
-PREDICTION_MIN_EXACT = 2            # her tahmin için hedeflenen en az tam oran sayısı
-PREDICTION_COVERAGE_FALLBACKS = (0.3, 0.2, 0.1)  # tam oran yetmezse ortak pazar şartı kademeli gevşetilir
+PREDICTION_EXACT_DECIMALS = 3       # "tam oran" = iki ondalığa yuvarlanınca birebir aynı oran
+PREDICTION_MIN_EXACT = 5            # her tahmin için hedeflenen en az tam oran sayısı
+PREDICTION_COVERAGE_FALLBACKS = (0.4, 0.3, 0.2, 0.1)  # tam oran yetmezse ortak pazar şartı kademeli gevşetilir
 
 
 def _predict_scores(current_markets, exclude_event_id=None):
