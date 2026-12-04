@@ -871,7 +871,7 @@ def rank_historical_market_matches(
     current_markets: dict[str, dict],
     exclude_event_id: int | str | None = None,
 ) -> tuple[list[dict], dict]:
-    """Rank archived matches by 5% odds-tolerance match rate, then similarity.
+    """Rank archived matches by 4% odds-tolerance match rate, then similarity.
 
     Missing historical selections count as non-matches in the per-fixture
     similarity score. Tolerance rate is normalized by matched selections so
@@ -882,7 +882,7 @@ def rank_historical_market_matches(
         return [], stats
     ranked = []
     total = len(current_markets)
-    tolerance = 0.05
+    tolerance = 0.04
     for item in history:
         if exclude_event_id is not None and str(item.get("event_id")) == str(exclude_event_id):
             continue
