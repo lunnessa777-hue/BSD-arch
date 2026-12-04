@@ -289,8 +289,8 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.01380      # ±0.7 mutlak oran farkı (tam oranlar da dahil)
-PREDICTION_MIN_COVERAGE = 0.2       # aday maç, referans pazarların en az %30'unu paylaşmalı
+PREDICTION_TOLERANCE = 0.01180      # ±0.7 mutlak oran farkı (tam oranlar da dahil)
+PREDICTION_MIN_COVERAGE = 0.3       # aday maç, referans pazarların en az %30'unu paylaşmalı
 PREDICTION_EXACT_DECIMALS = 3       # "tam oran" = iki ondalığa yuvarlanınca birebir aynı oran
 PREDICTION_MIN_EXACT = 2            # her tahmin için hedeflenen en az tam oran sayısı
 PREDICTION_COVERAGE_FALLBACKS = (0.3, 0.2, 0.1)  # tam oran yetmezse ortak pazar şartı kademeli gevşetilir
