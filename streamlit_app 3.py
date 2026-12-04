@@ -289,8 +289,8 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.06  # 6% two-sided relative odds tolerance; used for score weights, not ranking
-PREDICTION_ANALOG_COUNT = 20  # Number of formula-ranked historical analogs screened by the 5% odds tolerance
+PREDICTION_TOLERANCE = 0.05  # Unified 5% two-sided relative odds tolerance
+PREDICTION_ANALOG_COUNT = 20  # Number of formula-ranked historical analogs screened by tolerance
 PREDICTION_TOLERANCE_MIN_MATCH_RATIO = 0.0  # Show the selected historical score regardless of tolerance-hit ratio
 PREDICTION_MIN_COVERAGE = 0.0  # coverage is diagnostic only; at least one shared selection is required
 PREDICTION_TOLERANCE_MIN_ODDS = 1.10
@@ -463,7 +463,7 @@ if current_markets is not None and selected_fixture:
                 PREDICTION_MIN_COVERAGE,
                 str(selected_fixture.get("date") or ""),
                 tuple(_prediction_methods),
-                "three-formulas-distance-only-top10-tolerance-top2-v6",
+                "three-formulas-distance-top20-tolerance-ratio-top2-v7",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 _results_by_method = {}
@@ -530,10 +530,10 @@ if current_markets is not None and selected_fixture:
             else:
                 st.dataframe(_comparison_rows, use_container_width=True, hide_index=True)
 
-                st.markdown("##### İlk 10 analog içinde %5 toleransa en çok uyan ilk 2 maç")
+                st.markdown("##### İlk 20 analog içinde tolerans eşleşme oranı en yüksek ilk 2 maç")
                 st.caption(
                     f"Her formülün kendi benzerlik sıralamasındaki ilk {PREDICTION_ANALOG_COUNT} geçmiş maç değerlendirilir. "
-                    "Bu 10 maç, ortak market seçimlerinde referans oranının ±%5 bandına giren seçim sayısına göre yeniden sıralanır. "
+                    "Bu adaylar, ortak seçimler içindeki tolerans eşleşme oranına ve ardından eşleşme sayısına göre yeniden sıralanır. "
                     "En yüksek sayıya sahip ilk 2 maç listelenir; eşitlikte ilk benzerlik sırası korunur. "
                     "Skor ortalaması veya ağırlıklı skor tahmini hesaplanmaz."
                 )
@@ -542,7 +542,7 @@ if current_markets is not None and selected_fixture:
                     _top_analogs = (_results_by_method.get(_method) or [])[:PREDICTION_ANALOG_COUNT]
                     _ranked_by_tolerance = sorted(
                         enumerate(_top_analogs, start=1),
-                        key=lambda pair: (-int(pair[1].get("within") or 0), pair[0]),
+                        key=lambda pair: (-(float(pair[1].get("within") or 0) / max(1, int(pair[1].get("common") or 0))), -int(pair[1].get("within") or 0), pair[0]),
                     )
                     for _position, (_similarity_rank, _analog) in enumerate(_ranked_by_tolerance[:2], start=1):
                         _entry = _analog["entry"]
