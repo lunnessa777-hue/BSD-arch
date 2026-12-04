@@ -1,4 +1,4 @@
-name: Liverpool score prediction 125 test
+name: Liverpool score prediction coverage grid
 on:
   push:
     branches:
@@ -16,11 +16,11 @@ jobs:
           python-version: "3.12"
       - name: Install runtime dependencies
         run: python -m pip install requests flask
-      - name: Run 125 tolerance-reference-mode combinations
+      - name: Run coverage-controlled tolerance-reference configurations
         run: python scripts/run_liverpool_score_grid.py
       - name: Upload full results
         uses: actions/upload-artifact@v4
         with:
-          name: liverpool-score-grid-125-results
-          path: liverpool_score_grid_125_results.json
+          name: liverpool-score-grid-105-results
+          path: liverpool_score_grid_105_results.json
           if-no-files-found: error
