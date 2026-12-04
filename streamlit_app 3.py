@@ -449,7 +449,7 @@ if current_markets is not None and selected_fixture:
             st.caption(
                 "Üç formülün her biri kendi mesafe sıralamasına göre en yakın iki geçmiş maçı gösterir. "
                 "Kapsama oranları ayrı teşhis bilgileridir; aday elemez ve sıralamayı etkilemez. "
-                "Geçmiş skorlar sıralamaya dahil edilmez; %4 tolerans ilk {PREDICTION_ANALOG_COUNT} analog içinden ortak seçimlerdeki eşleşme oranı en yüksek ilk iki maçı seçmek için kullanılır."
+                f"Geçmiş skorlar sıralamaya dahil edilmez; %4 tolerans ilk {PREDICTION_ANALOG_COUNT} analog içinden ortak seçimlerdeki eşleşme oranı en yüksek ilk iki maçı seçmek için kullanılır."
             )
             _market_fingerprint = tuple(sorted(
                 (str(identity), str(_odds_decimal(item.get("price"))))
