@@ -1,0 +1,63 @@
+name: BSD daily football archive
+
+on:
+  schedule:
+    - cron: "15 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bsd-daily-football-archive
+  cancel-in-progress: false
+
+jobs:
+  collect-daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install collector dependency
+        run: python -m pip install requests
+
+      - name: Set yesterday and today (Europe/London)
+        id: dates
+        run: |
+          export TZ=Europe/London
+          echo "start_date=$(date -d 'yesterday' +%F)" >> "$GITHUB_OUTPUT"
+          echo "end_date=$(date +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Collect BSD events and odds
+        env:
+          BSD_API_KEY: ${{ secrets.BSD_API_KEY }}
+          START_DATE: ${{ steps.dates.outputs.start_date }}
+          END_DATE: ${{ steps.dates.outputs.end_date }}
+        run: |
+          python scripts/archive_football.py \
+            --start-date "$START_DATE" \
+            --end-date "$END_DATE" \
+            --max-events 1000 \
+            --chunk-days 1 \
+            --daily-budget 600
+
+      - name: Commit archive changes
+        if: always()
+        run: |
+          if [[ -n "$(git status --porcelain data/football/)" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/football/
+            git commit -m "Update daily BSD football archive"
+            git pull --rebase origin "$GITHUB_REF_NAME"
+            git push origin "HEAD:$GITHUB_REF_NAME"
+          else
+            echo "No archive changes to commit."
+          fi
