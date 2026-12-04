@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from pathlib import Path
 
-import app as backend
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import app as backend  # noqa: E402
 
 EVENT_ID = "209641"
 HOME = "Liverpool"
@@ -73,11 +76,8 @@ def main():
 
             candidates.sort(
                 key=lambda c: (
-                    c["match_pct"],
-                    c["within"],
-                    c["exact"],
-                    c["coverage_pct"],
-                    str(c["entry"].get("date") or ""),
+                    c["match_pct"], c["within"], c["exact"],
+                    c["coverage_pct"], str(c["entry"].get("date") or ""),
                 ),
                 reverse=True,
             )
@@ -118,12 +118,12 @@ def main():
             "tolerance": "relative odds difference: abs(historical/current - 1) <= tolerance_pct/100",
             "reference": "minimum shared-market coverage: common_markets / target_markets >= reference_pct/100; at least one common market",
             "ranking": "match percentage, within-tolerance count, exact odds count, coverage, newest date",
-            "note": "This is a dedicated 5x5 diagnostic grid; it does not modify the production app."
+            "note": "Isolated 5x5 diagnostic; production app code is unchanged.",
         },
         "grid": results,
     }
 
-    out = Path("liverpool_score_grid_results.json")
+    out = ROOT / "liverpool_score_grid_results.json"
     out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     print(f"\nSaved: {out}")
