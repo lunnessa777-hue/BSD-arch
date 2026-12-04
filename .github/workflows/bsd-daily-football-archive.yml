@@ -1,8 +1,6 @@
 name: BSD daily football archive
 
 on:
-  push:
-    branches: [main]
   schedule:
     - cron: "15 0 * * *"
   workflow_dispatch:
