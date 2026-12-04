@@ -289,8 +289,8 @@ if fixtures:
                     except backend.BSDAPIError as exc:
                         st.error(str(exc))
 
-PREDICTION_TOLERANCE = 0.05  # Unified 5% two-sided relative odds tolerance
-PREDICTION_ANALOG_COUNT = 20  # Number of formula-ranked historical analogs screened by tolerance
+PREDICTION_TOLERANCE = 0.04  # Unified 4% two-sided relative odds tolerance
+PREDICTION_ANALOG_COUNT = 15  # Number of formula-ranked historical analogs screened by tolerance
 PREDICTION_TOLERANCE_MIN_MATCH_RATIO = 0.0  # Show the selected historical score regardless of tolerance-hit ratio
 PREDICTION_MIN_COVERAGE = 0.0  # coverage is diagnostic only; at least one shared selection is required
 PREDICTION_TOLERANCE_MIN_ODDS = 1.10
@@ -449,7 +449,7 @@ if current_markets is not None and selected_fixture:
             st.caption(
                 "Üç formülün her biri kendi mesafe sıralamasına göre en yakın iki geçmiş maçı gösterir. "
                 "Kapsama oranları ayrı teşhis bilgileridir; aday elemez ve sıralamayı etkilemez. "
-                "Geçmiş skorlar sıralamaya dahil edilmez; %5 tolerans ilk 10 analog içinden en çok eşleşen ilk iki maçı seçmek için kullanılır."
+                "Geçmiş skorlar sıralamaya dahil edilmez; %4 tolerans ilk {PREDICTION_ANALOG_COUNT} analog içinden ortak seçimlerdeki eşleşme oranı en yüksek ilk iki maçı seçmek için kullanılır."
             )
             _market_fingerprint = tuple(sorted(
                 (str(identity), str(_odds_decimal(item.get("price"))))
@@ -463,7 +463,7 @@ if current_markets is not None and selected_fixture:
                 PREDICTION_MIN_COVERAGE,
                 str(selected_fixture.get("date") or ""),
                 tuple(_prediction_methods),
-                "three-formulas-distance-top20-tolerance-ratio-top2-v7",
+                "three-formulas-distance-top15-tolerance-ratio-top2-v8",
             )
             if st.session_state.get("prediction_cache_key") != _predict_key:
                 _results_by_method = {}
@@ -549,8 +549,8 @@ if current_markets is not None and selected_fixture:
                         _tolerance_rows.append({
                             "Formül": _label,
                             "Tolerans sırası": _position,
-                            "İlk 20 içindeki benzerlik sırası": _similarity_rank,
-                            "%5 tolerans eşleşme oranı": f"{(_analog['within'] / max(1, _analog['common'])) * 100:.1f}%",
+                            f"İlk {PREDICTION_ANALOG_COUNT} içindeki benzerlik sırası": _similarity_rank,
+                            "%4 tolerans eşleşme oranı": f"{(_analog['within'] / max(1, _analog['common'])) * 100:.1f}%",
                             "Tolerans içindeki seçim": f"{_analog['within']}/{_analog['common']}",
                             "Geçmiş karşılaşma": f"{_entry.get('home_team') or '—'} – {_entry.get('away_team') or '—'}",
                             "Tarih": _entry.get("date") or "—",
@@ -560,7 +560,7 @@ if current_markets is not None and selected_fixture:
                 if _tolerance_rows:
                     st.dataframe(_tolerance_rows, use_container_width=True, hide_index=True)
                 else:
-                    st.info(f"İlk {PREDICTION_ANALOG_COUNT} analog içinde %5 toleransa uyan geçmiş maç bulunamadı.")
+                    st.info(f"İlk {PREDICTION_ANALOG_COUNT} analog içinde %4 toleransa uyan geçmiş maç bulunamadı.")
                 st.caption(
                     "Tolerans karşılaştırması iki yönlü relatif oran farkıdır: |geçmiş oran / referans oran − 1| ≤ 0.05. "
                     f"İlk {PREDICTION_ANALOG_COUNT} benzer aday, ortak seçimler içindeki tolerans eşleşme oranına göre sıralanır."
@@ -671,7 +671,7 @@ if current_markets is not None and selected_fixture:
                         )
 
                 st.caption(
-                    "Sıralama seçilen formülün mesafesine göre yapılır; %5 tolerans yalnızca ağırlıklı skor tahmininde kullanılır. "
+                    "Sıralama seçilen formülün mesafesine göre yapılır; %4 tolerans yalnızca ağırlıklı skor tahmininde kullanılır. "
                     f"Oranlar {len(current_markets)} pazar kimliğinde, 0.001 hassasiyetinde karşılaştırılır. "
                     f"%{PREDICTION_TOLERANCE * 100:.2f} tolerans içindeki pazar sayısı ayrıca gösterilir. "
                     "Yalnızca referans maçın başlama saatinden önce oynanmış, en az bir ortak pazar seçimi bulunan "
@@ -768,8 +768,8 @@ if "historical_results" in st.session_state:
             for rank, item in enumerate(filtered_matches, start=1):
                 table_rows.append({
                     "Sıra": rank,
-                    "5% tolerans içindeki seçim": f"{item.get('within_tolerance_selections', 0)}/{item['matched_selections']}",
-                    "5% eşleşme": f"{item.get('tolerance_match_pct', 0.0):.1f}%",
+                    "4% tolerans içindeki seçim": f"{item.get('within_tolerance_selections', 0)}/{item['matched_selections']}",
+                    "4% eşleşme": f"{item.get('tolerance_match_pct', 0.0):.1f}%",
                     "Benzerlik": f"{item['similarity_pct']:.1f}%",
                     "Eşleşen seçim": f"{item['matched_selections']}/{item['total_selections']}",
                     "Pazar kapsamı": f"{item['coverage_pct']:.1f}%",
@@ -1160,7 +1160,7 @@ with st.container(border=True):
 with st.container(border=True):
     st.markdown("#### 06 · Market dağılımı benzerliği (JS A / JS B)")
     st.caption(
-        "Bu bölüm, 04. bölümdeki %5 oran toleransı eşleştirmesinden ayrıdır. "
+        "Bu bölüm, 04. bölümdeki %4 oran toleransı eşleştirmesinden ayrıdır. "
         "Yalnızca açılış oranları kullanılır; aynı market, periyot, çizgi, push ve eksiksiz sonuç kümesine sahip profiller karşılaştırılır."
     )
     st.markdown(
