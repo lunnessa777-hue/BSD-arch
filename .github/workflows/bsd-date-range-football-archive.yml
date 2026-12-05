@@ -16,7 +16,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: bsd-football-archive
+  group: bsd-daily-football-archive
   cancel-in-progress: false
 
 jobs:
