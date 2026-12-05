@@ -1,0 +1,81 @@
+name: BSD football archive (custom date range)
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "Start date (YYYY-MM-DD, inclusive)"
+        required: true
+        type: string
+      end_date:
+        description: "End date (YYYY-MM-DD, inclusive; maximum range 31 days)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bsd-football-archive
+  cancel-in-progress: false
+
+jobs:
+  collect-date-range:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate date range
+        env:
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
+        run: |
+          python - <<'PY'
+          import os
+          from datetime import date
+          start = date.fromisoformat(os.environ["START_DATE"])
+          end = date.fromisoformat(os.environ["END_DATE"])
+          if end < start:
+              raise SystemExit("End date must be on or after start date.")
+          days = (end - start).days + 1
+          if days > 31:
+              raise SystemExit(f"Maximum allowed range is 31 inclusive days; received {days}.")
+          print(f"Collecting {days} days: {start} through {end}")
+          PY
+
+      - name: Install collector dependency
+        run: python -m pip install requests
+
+      - name: Collect events and consensus odds for selected dates
+        env:
+          BSD_API_KEY: ${{ secrets.BSD_API_KEY }}
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
+        run: |
+          python scripts/archive_football.py \
+            --start-date "$START_DATE" \
+            --end-date "$END_DATE" \
+            --max-events 1000 \
+            --chunk-days 1 \
+            --daily-budget 600
+
+      - name: Commit archive changes
+        if: always()
+        run: |
+          if [[ -n "$(git status --porcelain data/football/)" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/football/
+            git commit -m "Archive BSD football data for selected date range"
+            git pull --rebase origin "$GITHUB_REF_NAME"
+            git push origin "HEAD:$GITHUB_REF_NAME"
+          else
+            echo "No archive changes to commit."
+          fi
